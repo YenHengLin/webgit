@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>WebGit</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M4 3v10M4 9c0-3 8-2 8-5' stroke='%238B9CFF' stroke-width='1.6' fill='none' stroke-linecap='round'/><circle cx='4' cy='3' r='2' fill='%238B9CFF'/><circle cx='4' cy='13' r='2' fill='%238B9CFF'/><circle cx='12' cy='4' r='2' fill='%2367E8F9'/></svg>">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    // 套用主題要在畫面出現前,避免閃一下
+    try { const t = JSON.parse(localStorage.getItem('webgit.settings') || '{}').theme; if (t) document.documentElement.dataset.theme = t; } catch {}
+  </script>
+</head>
+<body>
+  <header class="top">
+    <button id="btn-toggle-history" class="icon-btn" title="收起／展開歷史(H)" aria-label="收起或展開歷史" aria-pressed="true" hidden><i data-icon="history"></i></button>
+    <div class="brand" aria-label="WebGit">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16M6 14c0-5 12-3 12-8"/><circle cx="6" cy="4" r="2.4"/><circle cx="6" cy="20" r="2.4"/><circle cx="18" cy="6" r="2.4" class="alt"/></svg>
+      <span>WebGit</span>
+    </div>
+    <div id="repo-info" class="repo-info" hidden>
+      <button id="btn-switch-repo" class="ghost repo-btn" title="開啟其他專案"><i id="repo-icon" data-icon="folder"></i><span id="repo-name"></span></button>
+      <span class="branch-pill" title="目前所在的分支"><i data-icon="branch"></i><span id="cur-branch"></span></span>
+      <span id="head-oid" class="mono muted" title="目前 commit"></span>
+    </div>
+    <div class="spacer"></div>
+    <div id="busy" class="busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="busy-text"></span></div>
+    <button id="btn-refresh" class="ghost" title="重新掃描檔案(快捷鍵 R)" hidden><i data-icon="refresh"></i><span>重新整理</span></button>
+    <button id="btn-settings" class="ghost" title="設定"><i data-icon="settings"></i><span>設定</span></button>
+  </header>
+
+  <section id="welcome" class="welcome">
+    <div class="welcome-inner">
+      <h1>開一個專案資料夾，就能看到它的分支和歷史</h1>
+      <p class="lead">不用安裝任何 App。檔案留在你的電腦裡，讀取和計算都在瀏覽器裡的 WebAssembly 完成。</p>
+      <button id="btn-open" class="primary big"><i data-icon="folder"></i><span>開啟專案資料夾</span></button>
+      <p class="hint">選有 <code>.git</code> 的那一層，例如 <code>D:\projects\my-app</code>。瀏覽器詢問時請允許「編輯檔案」。</p>
+      <form id="ssh-form" class="ssh-form" autocomplete="off">
+        <h2 class="section-title"><label for="ssh-target">或開遠端主機上的專案（SSH）</label></h2>
+        <div class="ssh-row">
+          <input id="ssh-target" class="mono" placeholder="me@192.168.1.10:/home/me/project" spellcheck="false" aria-describedby="ssh-hint">
+          <button type="submit" id="btn-ssh"><i data-icon="server"></i><span>連線</span></button>
+        </div>
+        <p id="ssh-error" class="notice err" role="alert" hidden></p>
+        <div id="ssh-pw" class="ssh-pw" hidden>
+          <label for="ssh-password" id="ssh-pw-label">密碼</label>
+          <div class="ssh-row">
+            <input id="ssh-password" type="password" autocomplete="current-password" spellcheck="false">
+            <button type="submit" id="btn-ssh-login" class="primary"><i data-icon="server"></i><span>登入</span></button>
+          </div>
+          <div id="ssh-key-opt">
+            <label class="check"><input type="checkbox" id="ssh-setup-key" checked>設定金鑰，以後不用再輸入密碼</label>
+            <p class="hint small">登入後會把這台電腦的公鑰加到主機的 <code>~/.ssh/authorized_keys</code>（這台電腦還沒有金鑰時會自動產生一把）。之後命令列的 <code>ssh</code> 也不用再輸入密碼。</p>
+          </div>
+          <p class="hint small">密碼只交給這台電腦上的 <code>serve.py</code> 登入用，不會寫進任何檔案。</p>
+        </div>
+        <p id="ssh-hint" class="hint small">格式是 <code>使用者@主機:路徑</code>，也可以用 <code>~/.ssh/config</code> 裡的主機名稱，例如 <code>myserver:~/project</code>。用這台電腦的 SSH 金鑰登入，主機要密碼時會再請你輸入。遠端要有 <code>git</code>。</p>
+        <p id="ssh-off" class="notice warn" hidden><i data-icon="alert"></i><span>要用 <code>start.cmd</code>（或 <code>python serve.py</code>）啟動 WebGit 才能連 SSH。</span></p>
+      </form>
+      <div id="recent-wrap" hidden>
+        <h2 class="section-title">最近開啟</h2>
+        <div id="recent" class="recent"></div>
+      </div>
+      <p id="unsupported" class="notice warn" hidden><i data-icon="alert"></i>這個瀏覽器不能讀寫本機資料夾（SSH 遠端仍可使用）。要開本機資料夾請改用桌機版 Chrome 或 Edge。</p>
+      <p class="muted small">WebAssembly 核心:<span id="wasm-state">載入中…</span></p>
+    </div>
+  </section>
+
+  <main id="app" class="layout" hidden>
+    <!-- 左欄:上面是分支(點了篩選中間的 commit),下面是目前選取項目的檔案 -->
+    <aside class="sidebar" aria-label="分支與檔案">
+      <section id="refs-pane" class="refs-pane" aria-label="分支">
+        <div class="side-head">
+          <button id="refs-toggle" class="fold-btn" aria-expanded="true" aria-controls="refs-body" title="摺疊／展開分支清單(B)"><i data-icon="chevron"></i><span class="section-title">分支</span><span id="refs-summary" class="n"></span></button>
+          <button id="btn-new-branch" class="icon-btn" title="建立新分支" aria-label="建立新分支"><i data-icon="plus"></i></button>
+        </div>
+        <div id="refs-body">
+        <ul id="branches" class="reflist"></ul>
+        <details id="grp-remotes" class="refsub"><summary>遠端分支 <span id="n-remotes" class="n"></span></summary><ul id="remotes" class="reflist"></ul></details>
+        <details id="grp-tags" class="refsub"><summary>標籤 <span id="n-tags" class="n"></span></summary><ul id="tags" class="reflist"></ul></details>
+        <details id="grp-stash" class="refsub" hidden><summary>Stash(收起來的修改) <span id="n-stash" class="n"></span></summary><ul id="stashes" class="reflist"></ul></details>
+        </div>
+      </section>
+      <section class="files-pane" aria-label="檔案">
+        <div id="sel-head" class="sel-head"></div>
+        <div id="merge-banner" class="notice warn merge-banner" hidden></div>
+        <div id="gut-head" class="hgutter" role="separator" aria-orientation="horizontal" aria-label="調整 commit 說明區的高度" tabindex="0" title="上下拖曳調整說明區高度，雙擊還原" hidden></div>
+        <div id="files" class="files-scroll"></div>
+        <div id="commit-form" class="commit-form" hidden>
+          <textarea id="commit-msg" rows="1" placeholder="Commit 訊息(Ctrl+Enter 送出)" aria-label="Commit 訊息"></textarea>
+          <button id="btn-commit" class="primary"><i data-icon="check"></i><span id="commit-label">Commit</span></button>
+        </div>
+      </section>
+    </aside>
+    <div id="gut-side" class="gutter g1" role="separator" aria-orientation="vertical" aria-label="調整左欄寬度" tabindex="0" title="拖曳調整寬度，雙擊還原"></div>
+
+    <!-- 中欄:commit 列表,最上面是「未提交的變更」 -->
+    <section class="center" aria-label="commit">
+      <div class="history-tools">
+        <label class="search"><i data-icon="search"></i><input id="log-filter" placeholder="搜尋 commit" aria-label="搜尋 commit"></label>
+      </div>
+      <div id="timeline" class="timeline">
+        <div id="wip-row" class="row wip-row" role="button" title="看還沒 commit 的修改，並在左邊 commit">
+          <svg class="wip-node" width="22" height="30" aria-hidden="true"><circle cx="10" cy="15" r="5.5"/><path d="M10 21 V30"/></svg>
+          <span class="msg"><strong>未提交的變更</strong><span id="chg-count" class="count"></span></span>
+          <span id="wip-base" class="meta"></span>
+        </div>
+        <div id="log" class="log" role="list"></div>
+      </div>
+    </section>
+
+    <div id="gut-center" class="gutter g2" role="separator" aria-orientation="vertical" aria-label="調整 commit 列表與 diff 的寬度" tabindex="0" title="拖曳調整寬度，雙擊還原"></div>
+    <!-- 右欄:diff 滿版 -->
+    <section class="detail" aria-label="diff">
+      <div id="diff-tools" class="diff-tools" hidden>
+        <div id="diff-file" class="diff-file-info"></div>
+        <div class="diff-right">
+          <div id="diff-mode" class="seg" role="group" aria-label="diff 顯示方式">
+            <button id="mode-split" title="左邊舊版、右邊新版"><i data-icon="columns"></i><span>並排</span></button>
+            <button id="mode-unified" title="新舊合在同一欄"><i data-icon="rows"></i><span>單欄</span></button>
+          </div>
+          <div id="diff-nav" class="diff-nav">
+            <span id="hunk-pos" class="muted small"></span>
+            <button id="hunk-prev" class="icon-btn" title="上一處變更 ( [ )" aria-label="上一處變更"><i data-icon="up"></i></button>
+            <button id="hunk-next" class="icon-btn" title="下一處變更 ( ] )" aria-label="下一處變更"><i data-icon="down"></i></button>
+          </div>
+          <button id="btn-focus" class="icon-btn" title="讓 diff 佔滿整個視窗(F,Esc 還原)" aria-label="放大 diff" aria-pressed="false"><i data-icon="maximize"></i></button>
+        </div>
+      </div>
+      <div id="diff" class="diff"></div>
+    </section>
+  </main>
+
+  <dialog id="dlg-settings">
+    <form method="dialog">
+      <h2>設定</h2>
+      <p class="muted small">網頁讀不到專案以外的 git 設定（例如 ~/.gitconfig），所以要在這裡填一次。設定只存在這個瀏覽器。</p>
+      <label>外觀
+        <select id="set-theme">
+          <option value="">跟隨系統</option>
+          <option value="dark">深色</option>
+          <option value="light">淺色</option>
+        </select>
+      </label>
+      <label>作者名稱 <input id="set-name" placeholder="留空則用專案的 user.name"></label>
+      <label>作者 Email <input id="set-email" placeholder="留空則用專案的 user.email"></label>
+      <label>換行轉換 core.autocrlf（專案沒設定時使用）
+        <select id="set-autocrlf">
+          <option value="">false：不轉換</option>
+          <option value="true">true：存成 LF，取出轉成 CRLF</option>
+          <option value="input">input：存成 LF，取出不轉換</option>
+        </select>
+      </label>
+      <label>全域忽略規則（貼上 ~/.config/git/ignore 的內容）
+        <textarea id="set-ignore" rows="5" placeholder="**/.claude/settings.local.json"></textarea>
+      </label>
+      <div class="dlg-row"><button value="cancel" class="ghost">取消</button><button id="set-save" value="ok" class="primary">儲存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-branch">
+    <form method="dialog" id="form-branch">
+      <h2>建立分支</h2>
+      <p id="branch-from" class="muted small"></p>
+      <label>分支名稱 <input id="branch-name" autocomplete="off" spellcheck="false" placeholder="例如 feature/login"></label>
+      <p id="branch-err" class="field-err" hidden></p>
+      <label class="check"><input type="checkbox" id="branch-switch" checked> 建立後切換到這個分支</label>
+      <div class="dlg-row"><button value="cancel" class="ghost" formnovalidate>取消</button><button id="branch-ok" value="ok" class="primary">建立分支</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-op">
+    <form method="dialog">
+      <h2 id="op-title"></h2>
+      <p id="op-body" class="op-body"></p>
+      <label id="op-input-wrap" hidden><span id="op-input-label"></span><input id="op-input" autocomplete="off" spellcheck="false"></label>
+      <label id="op-check-wrap" class="check" hidden><input type="checkbox" id="op-check"> <span id="op-check-label"></span></label>
+      <div class="dlg-row"><button value="cancel" class="ghost" formnovalidate>取消</button><button id="op-ok" value="ok" class="primary"></button></div>
+    </form>
+  </dialog>
+
+  <div id="menu" class="ctx-menu" role="menu" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,82 @@
+# WebGit — 開網頁就能用的 Git 工具(WebAssembly)
+
+不用安裝 App。用 Chrome / Edge 打開網頁、選一個含 `.git` 的資料夾,就能:
+
+- 看**目前分支**、所有本機 / 遠端分支、標籤
+- **變更**:已暫存 / 未暫存 / 未追蹤三欄,點檔案看 diff,一鍵暫存、取消暫存、捨棄修改
+- **Commit**(Ctrl+Enter),作者可在設定裡指定
+- **分支**:點一下分支就跳出選單 → 切換、**合併**、**rebase**、開分支、刪除
+- **歷史**:含分支線圖、搜尋訊息 / 作者 / hash;點 commit 往下展開完整說明,可 **cherry-pick**、**revert**、開分支、checkout
+- **Stash**:把修改先收起來(可含新檔案),之後套用 / 套用並刪除
+- **解衝突**:合併、rebase、cherry-pick 遇到衝突時逐處選擇要哪一邊,可繼續 / 略過 / 放棄
+
+- **SSH 遠端**:輸入 `帳號@主機:/路徑`,直接開 Linux 主機上的 repo(遠端只需要 git,由遠端的 git 計算狀態、歷史與合併)
+
+本機資料夾的檔案全程留在你的電腦,沒有任何伺服器端程式。
+
+📖 **使用說明 wiki:[docs/README.md](docs/README.md)**(快速開始、畫面導覽、常用操作、設定、疑難排解)
+
+## 啟動
+
+```
+start.cmd                      # Windows 雙擊即可,會開 http://localhost:8787
+# 或
+python serve.py               # 同上;不快取,改版後重新整理就是新版
+```
+
+> 瀏覽器只允許在 `https://` 或 `localhost` 使用資料夾存取 API,所以不能直接雙擊 index.html。
+> `web/` 是純靜態檔,也可以放到任何 https 靜態主機(GitHub Pages、Nextcloud 等)使用。
+
+## 架構
+
+```
+core/  Rust → wasm32-unknown-unknown(webgit_core.wasm,約 700KB,無 wasm-bindgen)
+       zlib 解壓/壓縮、SHA-1、loose object、packfile + delta 還原、
+       index v2/v3/v4 讀 + v2/v3 寫、tree 建構、Myers 文字 diff、
+       三方合併(merge.rs,與 git merge-file 隨機比對:衝突判斷 100% 一致)
+web/   wasm.js   載入 WASM 並包裝 C ABI
+       git.js    儲存庫邏輯(refs、log、status、stage、commit、branch、checkout、
+                 merge、rebase、cherry-pick、revert、stash),
+                 透過 fs 介面卡存取檔案 → 瀏覽器與 Node 測試共用同一份程式
+       fsa.js    File System Access API 介面卡 + 記住最近開啟的資料夾(IndexedDB)
+       gitcli.js SSH 遠端的儲存庫:和 git.js 相同的介面,但每個操作都交給遠端的 git 指令
+       remotefs.js 經 serve.py 的 /api/run 在遠端執行 git、讀寫工作目錄的檔案
+       ignore.js .gitignore 比對
+       conflict.js 解析與套用衝突標記(<<<<<<< ======= >>>>>>>)
+       app.js / index.html / style.css  介面
+serve.py       靜態伺服器(不快取)+ SSH 轉接:用電腦上的 ssh 在遠端開一個 sh,
+               只執行 git 指令和固定的幾個讀寫檔案指令(遠端不用安裝任何東西)
+tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的結果,寫入後跑 git fsck
+       remote_git.mjs   SSH 遠端模式:經 serve.py 操作 WSL Linux 上的 repo,再用 Linux 的 git 驗證
+       ui_test.py  Playwright 瀏覽器測試:實際點 UI 操作 repo,再用 git CLI 驗證
+       ui_ssh_test.py   Playwright:從開始畫面輸入 SSH 位址連線、commit
+       ssh_password_test.py 真的 ssh 到 WSL 的 sshd:密碼登入、自動設定金鑰、只收金鑰的主機
+```
+
+重新編譯 WASM:`sh build.sh`(需 `rustup target add wasm32-unknown-unknown`)
+
+## 測試
+
+```
+node tests/run.mjs [其他既有 repo 路徑...]   # 既有 repo 只做唯讀比對
+node tests/remote_git.mjs                    # SSH 遠端模式,需要 WSL(WEBGIT_WSL=發行版名稱)
+python tests/ui_test.py
+python tests/ui_ssh_test.py                  # 需要 WSL
+python tests/ssh_password_test.py            # 需要 WSL 的 openssh-server(會建立測試帳號 wgtest)
+```
+
+## 限制(誠實說明)
+
+- **不能 push / pull / fetch**:HTTPS 會被 GitHub 的 CORS 擋,要經 serve.py 轉接才做得到(還沒做)。
+  目前請搭配命令列做遠端同步。
+- **本機資料夾只支援桌機版 Chromium 系瀏覽器**(Chrome / Edge / Brave / Opera)。手機與 Firefox / Safari 沒有資料夾讀寫 API(SSH 遠端不受限)。
+- **SSH 遠端**:主機要密碼時會跳出密碼欄,預設輸入一次後自動設定金鑰,之後免密碼;遠端需要 git 和一般的 Linux 指令(sh、head、cat)。
+- 讀不到 repo 外的設定(`~/.gitconfig`、`~/.config/git/ignore`、系統 `core.autocrlf`),
+  請在「⚙ 設定」裡填作者、autocrlf、全域忽略規則。
+- 切換分支採保守策略:有未提交變更就拒絕(不做 git 的「可攜帶變更」判斷)。
+- **merge / rebase / cherry-pick / revert / stash**:狀態檔與 git 相同位置與格式,可以和命令列混用。
+  合併以檔案路徑為準、不偵測改名;不支援互動式 rebase、cherry-pick merge commit;
+  工作目錄有未 commit 的修改時會請你先 commit 或 stash。
+- **submodule**:只保留指標(gitlink),不會誤報變更、暫存或切換分支時也不會把它從 index 刪掉;不顯示 submodule 內部的變更。
+- 未支援:`.gitattributes` 的 eol / filter(含 Git LFS)、
+  split index / sparse index(偵測到會拒絕寫入 index,不會弄壞 repo)。

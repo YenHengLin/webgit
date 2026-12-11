@@ -1,0 +1,4 @@
+core/target/
+tests/screenshots/
+__pycache__/
+*.stackdump
