@@ -1,4 +1,44 @@
-# WebGit — 開網頁就能用的 Git 工具(WebAssembly)
+# WebGit — a Git GUI that runs in your browser
+
+**No install. Open a web page, pick a folder with `.git`, and you get a full Git client** —
+the Git engine is written in Rust and compiled to WebAssembly, so everything runs locally in the browser.
+
+**Try it:** https://yenhenglin.github.io/webgit/ (desktop Chrome / Edge) · [中文說明](#中文說明)
+
+![Changes and diff](docs/images/changes.png)
+
+### Features
+
+- **Status & diff** — staged / unstaged / untracked, side-by-side or unified diff, stage / unstage / discard
+- **Commit**, **branches** (switch, create, delete), **merge**, **rebase**, **cherry-pick**, **revert**, **stash**
+- **History graph** with search by message / author / hash
+- **Conflict resolution** — pick ours / theirs per hunk, then continue / skip / abort
+- **SSH remote repos** — run `python serve.py` (or `start.cmd`) and open `user@host:/path`;
+  the remote only needs `git`. Key or password login (enter the password once and WebGit installs your key)
+
+### How it works
+
+- `core/` — Rust → `wasm32-unknown-unknown` (~700 KB, no wasm-bindgen): zlib, SHA-1, loose objects,
+  packfiles + delta, index v2/v3/v4, tree building, Myers diff, three-way merge
+- `web/` — plain ES modules, no build step. Local folders are read and written through the
+  File System Access API; your files never leave your machine
+- Tested against real `git`: Node integration tests compare every result with the git CLI and run `git fsck`
+  after writes; Playwright drives the UI
+
+![History graph](docs/images/history.png)
+
+### Run locally
+
+```
+python serve.py        # http://localhost:8787  (Windows: double-click start.cmd)
+```
+
+Any static HTTPS host works for local-folder mode (the browser only allows folder access on `https://` or `localhost`);
+SSH mode needs `serve.py`.
+
+---
+
+## 中文說明
 
 不用安裝 App。用 Chrome / Edge 打開網頁、選一個含 `.git` 的資料夾,就能:
 
