@@ -74,6 +74,15 @@ try {
   check('WASM 狀態乾淨(index 讀得懂 git 寫的)', !st.staged.length && !st.unstaged.length && !st.untracked.length, JSON.stringify(st));
   check('工作目錄有新檔案', (await fs.readFile(`${me}/p1.txt`, 'utf8')) === 'p1\n');
 
+  console.log('== 路徑含空白與中文、單引號');
+  const odd = `${root}/我的 專案's dir`;
+  sh(`git clone -q '${bare}' "${odd}" 2>/dev/null`);
+  const wasmOdd = await Repo.open(nodeFs(odd), core);
+  const syncOdd = await openLocalSyncer(odd, await wasmOdd.head());
+  check('特殊路徑 syncInfo 可用', (await syncOdd.syncInfo()).upstream === 'origin/main');
+  await syncOdd.fetch();
+  check('特殊路徑 fetch 成功', true);
+
   console.log('== 衝突:pull(merge)停下來,WASM 引擎看得到衝突');
   G(peer, 'pull -q --no-rebase'); commit(peer, 'a.txt', 'peer-a', 'peer edits a'); G(peer, 'push -q');
   await fs.writeFile(`${me}/a.txt`, 'mine-a\n'); await wasm.stage(['a.txt']); await wasm.commit('mine edits a');
