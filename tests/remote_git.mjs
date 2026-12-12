@@ -6,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { CliRepo } from '../web/gitcli.js';
 import { startServe } from './remote_helper.mjs';
 
+// Windows 用 WSL;Linux / macOS 直接用本機的 sh(serve.py 的 WEBGIT_SSH_CMD=local)
+const native = process.platform !== 'win32' && !process.env.WEBGIT_WSL;
 const distro = process.env.WEBGIT_WSL || 'Ubuntu22.04';
 let pass = 0, fail = 0;
 function check(name, cond, detail = '') {
@@ -18,7 +20,9 @@ async function throws(fn, re) {
 }
 
 /** 在 Linux 上跑 shell 指令 */
-const sh = (cmd) => execFileSync('wsl', ['-d', distro, '-e', 'sh', '-c', cmd], { encoding: 'utf8', env: { ...process.env, WSLENV: '' } }).replace(/\n$/, '');
+const sh = (cmd) => (native
+  ? execFileSync('sh', ['-c', cmd], { encoding: 'utf8' })
+  : execFileSync('wsl', ['-d', distro, '-e', 'sh', '-c', cmd], { encoding: 'utf8', env: { ...process.env, WSLENV: '' } })).replace(/\n$/, '');
 const ENV = 'GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@x';
 const root = sh('mktemp -d /tmp/webgit-cli-XXXXXX');
 let dir;
@@ -42,16 +46,16 @@ async function compare(repo, label) {
   check(`${label}: status 和 git 一致`, eq(a, b), `\n    webgit: ${JSON.stringify(a)}\n    git:    ${JSON.stringify(b)}`);
 }
 
-const serve = await startServe({ ssh: JSON.stringify(['wsl', '-d', distro, '-e']) });
+const serve = await startServe({ ssh: native ? 'local' : JSON.stringify(['wsl', '-d', distro, '-e']) });
 async function open(d) {
-  const r = await serve.open(`wsl:${d}`);
+  const r = await serve.open(`${native ? 'local' : 'wsl'}:${d}`);
   return CliRepo.open(r.fs);
 }
 
 try {
   // ---------------------------------------------------------------- 連線錯誤
   console.log('== 連線與開啟');
-  check('不存在的資料夾:說明原因', await throws(() => serve.open(`wsl:${root}/nope`), /遠端沒有這個資料夾/));
+  check('不存在的資料夾:說明原因', await throws(() => serve.open(`${native ? 'local' : 'wsl'}:${root}/nope`), /遠端沒有這個資料夾/));
   sh(`mkdir -p '${root}/plain'`);
   check('不是 git 儲存庫:說明原因', await throws(() => open(`${root}/plain`), /不是 git 儲存庫/));
 

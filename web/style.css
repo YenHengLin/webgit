@@ -432,3 +432,10 @@ body.resizing-v { cursor: row-resize; user-select: none; }
 .op-body { white-space: pre-line; font-size: 13px; line-height: 1.6; color: var(--muted); margin: 6px 0 4px; }
 button.danger-btn { background: var(--del); border-color: var(--del); color: #1c0707; font-weight: 600; }
 button.danger-btn:hover { filter: brightness(1.08); background: var(--del); }
+
+/* 遠端同步:ahead / behind 與 Fetch / Pull / Push(只有 SSH 遠端模式顯示) */
+.sync-badge { font-family: var(--mono); font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.sync-badge.ahead, .sync-badge.behind, .sync-badge.diverged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.sync-badge.warn { color: var(--warn, #b45309); }
+.sync-group { display: inline-flex; gap: 2px; margin-left: 4px; }
+.sync-group button { padding: 3px 8px; }

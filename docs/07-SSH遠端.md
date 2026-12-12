@@ -47,6 +47,10 @@
 
 主機設定成**只接受金鑰**時，密碼欄會改問「金鑰的密碼（passphrase）」，給有設密碼保護的金鑰用；這種主機沒辦法用帳號密碼登入，請主機管理員幫你把公鑰加進去。
 
+## Fetch / Pull / Push
+
+頂部會顯示目前分支相對 upstream 的 **↑領先 ↓落後**，以及 **Fetch / Pull / Push** 三個按鈕。它們是在主機上執行 `git fetch` / `git merge` / `git push`，所以用的是**主機上**的遠端設定與憑證；用法與錯誤說明見 [3. 常用操作](03-常用操作.md#推送--拉取push--pull)。
+
 ## 和本機的不同
 
 - **一切照主機上的 git**：可執行權限、symlink、`.gitattributes`、Git LFS、hook（例如 pre-commit 檢查）都和在主機上打指令一樣。hook 擋下 commit 時，原因會顯示在畫面上。

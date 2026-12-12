@@ -23,6 +23,12 @@
       <button id="btn-switch-repo" class="ghost repo-btn" title="開啟其他專案"><i id="repo-icon" data-icon="folder"></i><span id="repo-name"></span></button>
       <span class="branch-pill" title="目前所在的分支"><i data-icon="branch"></i><span id="cur-branch"></span></span>
       <span id="head-oid" class="mono muted" title="目前 commit"></span>
+      <span id="sync-badge" class="sync-badge" hidden></span>
+      <span id="sync-group" class="sync-group" role="group" aria-label="遠端同步" hidden>
+        <button id="btn-fetch" class="ghost" title="Fetch:從遠端抓最新的 commit,不改動你的分支"><i data-icon="refresh"></i><span>Fetch</span></button>
+        <button id="btn-pull" class="ghost" title="Pull:抓取並把遠端的更新合併進目前分支"><i data-icon="down"></i><span>Pull</span></button>
+        <button id="btn-push" class="ghost" title="Push:把目前分支推到遠端"><i data-icon="up"></i><span>Push</span></button>
+      </span>
     </div>
     <div class="spacer"></div>
     <div id="busy" class="busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="busy-text"></span></div>

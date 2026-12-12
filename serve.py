@@ -94,7 +94,7 @@ LOOP = (
     'command -v git >/dev/null 2>&1 || { echo "ERR nogit"; exit 0; }; '
     'T=$(mktemp -d 2>/dev/null) || { echo "ERR tmp"; exit 0; }; '
     'trap "rm -rf $T" EXIT; trap "exit 1" HUP INT TERM; '
-    'export GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no GIT_PAGER=cat PAGER=cat LC_ALL=C; '
+    'export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_MERGE_AUTOEDIT=no GIT_PAGER=cat PAGER=cat LC_ALL=C; '
     'printf "OK %s\\n" "$(pwd -P)"; '
     'while IFS=" " read -r a b; do '
     'head -c "$a" >"$T/s"; head -c "$b" >"$T/i"; '

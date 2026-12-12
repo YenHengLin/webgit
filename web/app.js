@@ -248,6 +248,7 @@ async function refresh() {
     S.status = await repo.status();
     S.op = await repo.opState();
     S.merge = S.op?.kind === 'merge' ? S.op : null;
+    S.sync = repo.syncInfo ? await repo.syncInfo().catch(() => null) : null; // 只有 SSH 遠端(CliRepo)有
     S.stashes = await repo.stashList();
     if (S.filter && S.filter !== 'all' && !S.refs.some((r) => r.name === S.filter)) S.filter = null; // 篩選的分支被刪了
     // 目前分支換了(在這裡切換,或在命令列切換):歷史跟著看新的目前分支
@@ -282,7 +283,30 @@ function renderHeader() {
     S.opKey = key;
     autoGrow();
   }
+  renderSync();
   renderOpBanner();
+}
+
+/** ahead / behind 標記與 Fetch / Pull / Push 按鈕 */
+function renderSync() {
+  const sy = S.sync, b = $('sync-badge');
+  $('sync-group').hidden = !sy;
+  b.hidden = !sy;
+  if (!sy) return;
+  let text, cls = '', tip;
+  if (sy.detached) { text = '無分支'; tip = '目前不在任何分支上,不能 Pull / Push'; }
+  else if (!sy.upstream) { text = '未推送'; cls = 'warn'; tip = '這個分支還沒有對應的遠端分支(upstream);按 Push 會建立'; }
+  else if (sy.gone) { text = `${sy.upstream} 已刪除`; cls = 'warn'; tip = '遠端的這個分支已經不存在;按 Push 會重新建立'; }
+  else {
+    text = `↑${sy.ahead} ↓${sy.behind}`;
+    cls = sy.ahead && sy.behind ? 'diverged' : sy.ahead ? 'ahead' : sy.behind ? 'behind' : '';
+    tip = `相對 ${sy.upstream}:${sy.ahead ? `領先 ${sy.ahead} 個 commit(還沒推送)` : '沒有還沒推送的 commit'};${sy.behind ? `落後 ${sy.behind} 個(Pull 可取得;要先 Fetch 才會看到遠端最新狀況)` : '沒有落後'}`;
+  }
+  b.textContent = text;
+  b.className = `sync-badge ${cls}`;
+  b.title = tip;
+  $('btn-push').disabled = !!sy.detached;
+  $('btn-pull').disabled = !!sy.detached || !sy.upstream || !!sy.gone;
 }
 
 /** 進行到一半的操作:說明現在要做什麼,並提供中止 / 略過 */
@@ -1245,6 +1269,45 @@ async function doRebase(r) {
       : x.type === 'ff' ? `${cur} 沒有自己的 commit，已直接移到 ${r.short}。` : `Rebase 完成：重新套用了 ${x.count} 個 commit。`);
 }
 
+async function doFetch() {
+  await busy('Fetch 中…', () => S.repo.fetch());
+  S.view = S.view?.kind === 'wip' ? S.view : null;
+  await refresh();
+  const sy = S.sync;
+  S.opSeq = (S.opSeq || 0) + 1;
+  if (sy?.upstream && !sy.gone) toast(sy.behind ? `Fetch 完成:遠端有 ${sy.behind} 個新的 commit,可以按 Pull。` : 'Fetch 完成:遠端沒有新的 commit。', 'ok');
+}
+
+async function doPull() {
+  const sy = S.sync;
+  let mode = 'ff-only';
+  if (sy?.ahead && sy?.behind) {
+    const ans = await askOp({
+      title: `Pull:${branchLabel()} 和 ${sy.upstream} 分岔了`,
+      body: `本機有 ${sy.ahead} 個還沒推送的 commit,遠端有 ${sy.behind} 個新的 commit。預設用合併(產生一個 merge commit,有衝突會停下來讓你處理)。`,
+      check: { label: '改用 rebase(把我的 commit 重新接在遠端後面,歷史一直線)', checked: false }, ok: 'Pull',
+    });
+    if (!ans) return;
+    mode = ans.check ? 'rebase' : 'merge';
+  }
+  await runOp('Pull 中…', () => S.repo.pull({ mode }), (x) =>
+    x.type === 'up-to-date' ? '已經是最新的,沒有新的 commit。'
+      : x.type === 'ff' ? `Pull 完成:已快轉到 ${S.sync?.upstream || '遠端'} 最新。`
+        : x.type === 'done' ? `Pull(rebase)完成:重新套用了 ${x.count} 個 commit,記得再 Push。` : `Pull 完成:已合併遠端更新(${x.oid.slice(0, 7)}),記得再 Push。`);
+}
+
+async function doPush() {
+  const sy = S.sync;
+  if (sy && !sy.upstream && sy.remotes?.length > 1) {
+    const ans = await askOp({ title: `Push ${branchLabel()}`, body: `這個分支還沒有 upstream,會推到 ${sy.remotes.includes('origin') ? 'origin' : sy.remotes[0]} 並建立對應的遠端分支。`, ok: 'Push' });
+    if (!ans) return;
+  }
+  const r = await busy('Push 中…', () => S.repo.push());
+  if (r) toast(r.type === 'up-to-date' ? '沒有需要推送的 commit。' : `Push 完成:${r.ahead ? `${r.ahead} 個 commit 已推到 ` : '已推到 '}${r.upstream}${r.created ? '(新建立 upstream)' : ''}`, r.type === 'up-to-date' ? '' : 'ok');
+  await refresh();
+  S.opSeq = (S.opSeq || 0) + 1;
+}
+
 async function doCherryPick(c) {
   const cur = branchLabel();
   const subject = c.message.split('\n')[0];
@@ -1407,6 +1470,9 @@ $('btn-open').onclick = pickFolder;
 $('btn-switch-repo').onclick = () => (S.fs?.remote || !$('ssh-target').disabled ? showWelcome() : pickFolder());
 $('ssh-form').onsubmit = (e) => { e.preventDefault(); connectSsh($('ssh-target').value); };
 $('btn-refresh').onclick = refresh;
+$('btn-fetch').onclick = doFetch;
+$('btn-pull').onclick = doPull;
+$('btn-push').onclick = doPush;
 $('btn-settings').onclick = openSettings;
 $('btn-new-branch').onclick = () => newBranch();
 $('btn-commit').onclick = doCommit;

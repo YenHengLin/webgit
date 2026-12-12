@@ -35,6 +35,22 @@ function explain(err, what) {
   return lines.length ? `${what ? what + '失敗:' : ''}${lines.slice(0, 6).join('\n')}` : `${what || 'git'}失敗`;
 }
 
+/** fetch / pull / push 的錯誤(連線、認證、被拒絕)翻成中文 */
+function explainRemote(err, what) {
+  const e = err || '';
+  if (/non-fast-forward|\(fetch first\)|Updates were rejected because the (tip of your current branch is behind|remote contains work)/.test(e)) return '推送被拒絕:遠端有你還沒有的 commit(non-fast-forward)。請先按「Pull」把遠端的更新合併進來,再推送。';
+  if (/Updates were rejected because a pushed branch tip is behind/.test(e)) return '推送被拒絕:遠端分支比你的更新。請先 Pull。';
+  if (/protected branch|pre-receive hook declined|remote rejected|\[remote rejected\]/.test(e)) return `遠端拒絕了這次推送(受保護的分支或 hook 擋下):\n${e.split('\n').filter((l) => /remote:|rejected|declined/.test(l)).slice(0, 4).join('\n').trim()}`;
+  if (/Authentication failed|could not read (Username|Password)|terminal prompts disabled|Permission denied \((publickey|password)|Host key verification failed|Invalid username or password|HTTP Basic: Access denied/i.test(e)) return `遠端需要認證,但這台主機上的 git 沒有可用的憑證。\n請在遠端主機先設定好:SSH 金鑰(ssh-add / ~/.ssh)或 credential helper(git config --global credential.helper store),用命令列成功 ${what === '推送' ? 'push' : 'fetch'} 一次後再回來。WebGit 不會經手你的密碼。`;
+  if (/Could not resolve host|Connection timed out|Connection refused|Network is unreachable|unable to access|Could not read from remote repository/i.test(e) && !/Permission denied/.test(e)) return `連不到遠端儲存庫(網路、網址或權限問題):\n${e.split('\n').map((l) => l.replace(/^(fatal|error): ?/, '').trim()).filter(Boolean).slice(0, 3).join('\n')}`;
+  if (/does not appear to be a git repository|Repository not found|repository .* not found/i.test(e)) return '找不到遠端儲存庫,請檢查遠端網址(git remote -v)是否正確、你是否有存取權。';
+  if (/No configured push destination|No remote repository specified|No such remote/.test(e)) return '這個儲存庫還沒有設定遠端(remote)。請在遠端主機執行 git remote add origin <網址>。';
+  if (/no upstream|has no upstream branch|There is no tracking information|set-upstream/i.test(e)) return '目前的分支還沒有 upstream(沒有對應的遠端分支)。';
+  if (/unrelated histories/.test(e)) return '兩邊的歷史沒有共同祖先(unrelated histories),不能自動合併。';
+  if (/Not possible to fast-forward|cannot fast-forward/i.test(e)) return '不能快轉(fast-forward):本機和遠端都有新的 commit。請改用「Pull(合併)」或「Pull(rebase)」。';
+  return explain(e, what);
+}
+
 function parseCommit(rec) {
   const lines = rec.split('\n');
   const sig = (name, email, date) => {
@@ -353,13 +369,13 @@ export class CliRepo {
   }
 
   // ------------------------------------------------------------ merge / cherry-pick / revert
-  async merge(name, { noFF = false } = {}) {
+  async merge(name, { noFF = false, ffOnly = false } = {}) {
     const st = await this._checkClean('合併');
     const head = st.head;
     const t = await this._target(name);
     const base = await this._mergeBase(head.oid, t.oid);
     if (base === t.oid) return { type: 'up-to-date' };
-    const r = await this.git(['merge', '--no-edit', noFF ? '--no-ff' : '--ff', name], { check: false, ident: true });
+    const r = await this.git(['merge', '--no-edit', noFF ? '--no-ff' : ffOnly ? '--ff-only' : '--ff', name], { check: false, ident: true });
     if (r.code) return { type: 'conflict', paths: await this._conflictsOr(r, '合併') };
     if (base === head.oid && !noFF) return { type: 'ff', oid: t.oid };
     return { type: 'merge', oid: await this.revParse('HEAD') };
@@ -449,6 +465,87 @@ export class CliRepo {
     const s = await this.opState();
     if (s?.kind !== 'rebase') throw new GitError('目前沒有進行中的 rebase');
     await this.git(['rebase', '--abort'], { what: '中止 rebase' });
+  }
+
+  // ------------------------------------------------------------ 遠端同步:fetch / pull / push
+  async remotes() {
+    const r = await this.git(['remote'], { check: false });
+    return r.text().split('\n').filter(Boolean);
+  }
+
+  /** 目前分支相對 upstream:{upstream, ahead, behind, gone} ;沒有 upstream 回 {upstream:null, remotes} */
+  async syncInfo() {
+    const head = await this.head();
+    if (head.detached) return { upstream: null, detached: true, remotes: await this.remotes() };
+    const u = await this.git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${head.branch}@{upstream}`], { check: false });
+    if (u.code) {
+      // 有設定 upstream、但遠端分支被刪了(fetch --prune 之後 @{upstream} 解析不出來)
+      const cfg = await this.git(['config', '--get-regexp', `^branch\\.${head.branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(remote|merge)$`], { check: false });
+      const kv = Object.fromEntries(cfg.text().split('\n').filter(Boolean).map((l) => l.split(' ')));
+      const rm = Object.entries(kv).find(([k]) => k.endsWith('.remote'))?.[1], mg = Object.entries(kv).find(([k]) => k.endsWith('.merge'))?.[1];
+      if (rm && mg && rm !== '.') return { upstream: `${rm}/${mg.replace(/^refs\/heads\//, '')}`, branch: head.branch, gone: true, ahead: 0, behind: 0 };
+      return { upstream: null, branch: head.branch, remotes: await this.remotes() };
+    }
+    const upstream = u.text().trim();
+    // upstream 設了但遠端分支已被刪除/從沒 fetch 過:rev-list 會失敗
+    const c = await this.git(['rev-list', '--left-right', '--count', `HEAD...${upstream}`], { check: false });
+    if (c.code) return { upstream, branch: head.branch, gone: true, ahead: 0, behind: 0 };
+    const [ahead, behind] = c.text().trim().split(/\s+/).map(Number);
+    return { upstream, branch: head.branch, ahead, behind, gone: false };
+  }
+
+  /** git fetch --prune(預設 remote;沒有 upstream 時抓全部) */
+  async fetch() {
+    if (!(await this.remotes()).length) throw new GitError(explainRemote('No remote repository specified', '抓取'));
+    const r = await this.git(['fetch', '--prune', '--all'], { check: false });
+    if (r.code) throw new GitError(explainRemote(r.err, '抓取'));
+    this.commits.clear();
+    return { type: 'fetched' };
+  }
+
+  /**
+   * pull = fetch + 合併 upstream。mode:'ff-only'(只快轉,預設)、'merge'(可能產生 merge commit,衝突沿用解衝突介面)、'rebase'
+   * 回傳格式同 merge()/rebase():{type:'up-to-date'|'ff'|'merge'|'done'|'conflict', ...}
+   */
+  async pull({ mode = 'ff-only' } = {}) {
+    await this._checkClean('Pull');
+    const info = await this.syncInfo();
+    if (!info.upstream) throw new GitError(info.detached ? '目前不在任何分支上,不能 Pull。' : explainRemote('no upstream', 'Pull') + '\n請先 Push(會自動建立 upstream),或在遠端執行 git branch --set-upstream-to=origin/<分支>。');
+    await this.fetch();
+    const after = await this.syncInfo();
+    if (after.gone) throw new GitError(`upstream ${after.upstream} 在遠端已經不存在(被刪除了)。`);
+    if (!after.behind) return { type: 'up-to-date', ahead: after.ahead };
+    if (mode === 'rebase') return this.rebase(after.upstream);
+    if (mode === 'ff-only' && after.ahead) {
+      throw new GitError(`不能快轉:本機有 ${after.ahead} 個還沒推送的 commit,遠端也有 ${after.behind} 個新的 commit(兩邊分岔了)。\n請改用「Pull(合併)」或「Pull(rebase)」。`);
+    }
+    return this.merge(after.upstream, { ffOnly: mode === 'ff-only' });
+  }
+
+  /** git push;沒有 upstream 時用 -u 推到指定(或唯一)的 remote。回傳 {type:'pushed'|'up-to-date', upstream, created} */
+  async push({ remote } = {}) {
+    const head = await this.head();
+    if (head.detached) throw new GitError('目前不在任何分支上,不能 push。');
+    if (!head.oid) throw new GitError('還沒有任何 commit,不能 push。');
+    const info = await this.syncInfo();
+    let args, target = info.upstream;
+    if (info.upstream && !info.gone) {
+      if (!info.ahead) return { type: 'up-to-date', upstream: info.upstream };
+      args = ['push'];
+    } else if (info.gone) {
+      // 遠端分支被刪了:重新推上去並重設 upstream
+      const name = info.upstream.split('/')[0];
+      args = ['push', '-u', name, head.branch];
+    } else {
+      const rs = info.remotes;
+      if (!rs.length) throw new GitError(explainRemote('No configured push destination', '推送'));
+      const name = remote || (rs.includes('origin') ? 'origin' : rs[0]);
+      args = ['push', '-u', name, head.branch];
+      target = `${name}/${head.branch}`;
+    }
+    const r = await this.git(args, { check: false });
+    if (r.code) throw new GitError(explainRemote(r.err, '推送'));
+    return { type: 'pushed', upstream: target, created: !info.upstream || !!info.gone, ahead: info.ahead || 0 };
   }
 
   // ------------------------------------------------------------ stash
