@@ -55,6 +55,8 @@ const ICONS = {
   skip: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
   more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
 };
 function icon(name) {
@@ -249,6 +251,7 @@ async function refresh() {
     S.op = await repo.opState();
     S.merge = S.op?.kind === 'merge' ? S.op : null;
     S.stashes = await repo.stashList();
+    S.sync = repo.syncInfo ? await repo.syncInfo().catch(() => null) : null; // 只有 SSH 遠端模式有 fetch / pull / push
     if (S.filter && S.filter !== 'all' && !S.refs.some((r) => r.name === S.filter)) S.filter = null; // 篩選的分支被刪了
     // 目前分支換了(在這裡切換,或在命令列切換):歷史跟著看新的目前分支
     const headKey = S.head.ref || S.head.oid;
@@ -283,6 +286,70 @@ function renderHeader() {
     autoGrow();
   }
   renderOpBanner();
+  renderSync();
+}
+
+/** 標題列的同步區:ahead / behind 與 Fetch / Pull / Push(只有 SSH 遠端模式) */
+function renderSync() {
+  const y = S.sync, box = $('sync');
+  box.hidden = !y;
+  if (!y) return;
+  const st = $('sync-state');
+  let text = '', tip = '';
+  if (y.detached) tip = '目前不在分支上,不能 Pull / Push';
+  else if (y.upstream) {
+    text = y.ahead || y.behind ? `${y.ahead ? '↑' + y.ahead : ''}${y.ahead && y.behind ? ' ' : ''}${y.behind ? '↓' + y.behind : ''}` : '✓';
+    tip = `追蹤 ${y.upstream}:領先 ${y.ahead} 個、落後 ${y.behind} 個 commit(以上次 Fetch 的結果計算)`;
+  } else if (y.gone) { text = '遠端分支已刪除'; tip = `這個分支追蹤的遠端分支已經不存在`; }
+  else { text = '未追蹤'; tip = y.remotes.length ? '這個分支還沒有對應的遠端分支,Push 時可以一併設定' : '這個儲存庫沒有設定遠端'; }
+  st.textContent = text;
+  st.title = tip;
+  st.classList.toggle('behind', !!y.behind);
+  const none = !y.remotes.length;
+  $('btn-fetch').disabled = none;
+  $('btn-pull').disabled = none || y.detached || !y.upstream;
+  $('btn-pull').title = y.upstream ? `抓取並帶進 ${y.upstream} 的變更${y.behind ? `(落後 ${y.behind} 個 commit)` : ''}` : '這個分支沒有 upstream,沒有東西可以 Pull';
+  $('btn-push').disabled = none || y.detached;
+  $('btn-push').title = y.upstream ? (y.ahead ? `推送 ${y.ahead} 個 commit 到 ${y.upstream}` : `沒有要推送的 commit`) : '推送並設定 upstream';
+  $('btn-push').classList.toggle('attn', !!y.ahead || (!y.upstream && !none && !y.detached));
+  $('btn-pull').classList.toggle('attn', !!y.behind);
+}
+
+async function doFetch() {
+  const r = await busy('Fetch 中…', () => S.repo.fetch());
+  if (r) toast(r.changed ? '已抓到遠端的新資料' : '遠端沒有新東西', 'ok');
+  await refresh();
+}
+
+async function doPull() {
+  const y = S.sync, cur = branchLabel();
+  const diverged = y.ahead > 0 && y.behind > 0;
+  const ans = await askOp({
+    title: `Pull:把 ${y.upstream} 帶進 ${cur}`,
+    body: diverged
+      ? `你的分支和 ${y.upstream} 已經分岔(領先 ${y.ahead}、落後 ${y.behind})。預設會建立一個 merge commit;有衝突會停下來讓你逐處選擇。`
+      : `會先 Fetch,再把 ${y.upstream} 的新 commit 快轉進來(不會建立 merge commit)。`,
+    check: diverged ? { label: '改用 Rebase(歷史保持一直線,commit 的 hash 會改變)', checked: false } : null, ok: 'Pull',
+  });
+  if (!ans) return;
+  const mode = diverged ? (ans.check ? 'rebase' : 'merge') : 'ff-only';
+  await runOp('Pull 中…', () => S.repo.pull({ mode }), (x) =>
+    x.type === 'up-to-date' ? `${cur} 已經是最新的。` : x.type === 'ff' ? `已快轉到 ${y.upstream}(${x.oid.slice(0, 7)})`
+      : x.type === 'done' ? `Rebase 完成:重新套用了 ${x.count} 個 commit。` : `已合併 ${y.upstream}`);
+}
+
+async function doPush() {
+  const y = S.sync, cur = branchLabel();
+  let setUpstream = false;
+  if (!y.upstream) {
+    const rm = y.remotes.includes('origin') ? 'origin' : y.remotes[0];
+    const ans = await askOp({ title: `推送 ${cur}`, body: `${cur} 還沒有對應的遠端分支。會推送到 ${rm}/${cur},並設定成它的 upstream(git push -u)。`, ok: '推送' });
+    if (!ans) return;
+    setUpstream = true;
+  } else if (!y.ahead) { toast('沒有要推送的 commit。', 'ok'); return; }
+  const r = await busy('推送中…', () => S.repo.push({ setUpstream }));
+  if (r) toast(r.type === 'up-to-date' ? '沒有要推送的 commit。' : `已推送 ${cur}${r.setUpstream ? '(並設定 upstream)' : ''}`, 'ok');
+  await refresh();
 }
 
 /** 進行到一半的操作:說明現在要做什麼,並提供中止 / 略過 */
@@ -1407,6 +1474,9 @@ $('btn-open').onclick = pickFolder;
 $('btn-switch-repo').onclick = () => (S.fs?.remote || !$('ssh-target').disabled ? showWelcome() : pickFolder());
 $('ssh-form').onsubmit = (e) => { e.preventDefault(); connectSsh($('ssh-target').value); };
 $('btn-refresh').onclick = refresh;
+$('btn-fetch').onclick = doFetch;
+$('btn-pull').onclick = doPull;
+$('btn-push').onclick = doPush;
 $('btn-settings').onclick = openSettings;
 $('btn-new-branch').onclick = () => newBranch();
 $('btn-commit').onclick = doCommit;

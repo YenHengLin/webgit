@@ -7,7 +7,7 @@ import { openSsh, remoteConfig } from '../web/remotefs.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export async function startServe({ ssh, port = 8790 + Math.floor(Math.random() * 100) }) {
-  const proc = spawn('python', [path.join(here, '..', 'serve.py'), String(port), '--no-browser'], {
+  const proc = spawn(process.platform === 'win32' ? 'python' : 'python3', [path.join(here, '..', 'serve.py'), String(port), '--no-browser'], {
     env: { ...process.env, WEBGIT_SSH_CMD: ssh, PYTHONIOENCODING: 'utf-8' },
     stdio: ['ignore', 'ignore', 'inherit'],
   });

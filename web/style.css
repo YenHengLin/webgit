@@ -86,6 +86,12 @@ span.n:empty { display: none; }
 .brand-mark circle { fill: var(--lane-0); stroke: none; } .brand-mark circle.alt { fill: var(--lane-1); }
 .repo-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .repo-btn { color: var(--fg) !important; font-weight: 600; }
+.sync { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }
+.sync-state { font-size: 12px; color: var(--muted, #888); padding: 0 6px; }
+.sync-state.behind { color: var(--accent); font-weight: 600; }
+.sync .small-btn { display: inline-flex; align-items: center; gap: 4px; }
+.sync .small-btn.attn:not(:disabled) { color: var(--accent); }
+.sync .small-btn:disabled { opacity: .45; cursor: default; }
 .branch-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-family: var(--mono); font-size: 13px; font-weight: 600; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
 .spacer { flex: 1; }
 .busy { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
@@ -293,7 +299,7 @@ dialog label.check { margin: 4px 0 0; }
   .layout > .sidebar, .layout > .center, .layout > .detail { grid-column: 1; }
   .sidebar { max-height: 30vh; }
   .btn-label-hide-sm span { display: none; }
-  .top { gap: 6px; } #btn-refresh span, #btn-settings span, #head-oid { display: none; }
+  .top { gap: 6px; } #btn-refresh span, #btn-settings span, #head-oid, .sync .small-btn span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

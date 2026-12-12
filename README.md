@@ -51,6 +51,7 @@ SSH mode needs `serve.py`.
 - **解衝突**:合併、rebase、cherry-pick 遇到衝突時逐處選擇要哪一邊,可繼續 / 略過 / 放棄
 
 - **SSH 遠端**:輸入 `帳號@主機:/路徑`,直接開 Linux 主機上的 repo(遠端只需要 git,由遠端的 git 計算狀態、歷史與合併)
+- **Fetch / Pull / Push(SSH 遠端)**:標題列顯示目前分支相對 upstream 的 ↑ahead ↓behind;Pull 可快轉 / 合併 / rebase,衝突沿用解衝突介面;錯誤(被拒絕、需要認證、沒有 upstream…)翻成中文說明
 
 本機資料夾的檔案全程留在你的電腦,沒有任何伺服器端程式。
 
@@ -87,7 +88,9 @@ web/   wasm.js   載入 WASM 並包裝 C ABI
 serve.py       靜態伺服器(不快取)+ SSH 轉接:用電腦上的 ssh 在遠端開一個 sh,
                只執行 git 指令和固定的幾個讀寫檔案指令(遠端不用安裝任何東西)
 tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的結果,寫入後跑 git fsck
-       remote_git.mjs   SSH 遠端模式:經 serve.py 操作 WSL Linux 上的 repo,再用 Linux 的 git 驗證
+       remote_git.mjs   SSH 遠端模式:經 serve.py 操作 Linux 上的 repo(Windows 用 WSL,Linux 直接用本機 sh),再用 git 驗證
+       remote_sync.mjs  fetch / pull / push:用 git init --bare 當遠端,另一份 clone 製造別人的 commit
+       ui_sync_test.mjs Playwright(Node):Fetch / Pull / Push 按鈕與 ahead/behind 顯示
        ui_test.py  Playwright 瀏覽器測試:實際點 UI 操作 repo,再用 git CLI 驗證
        ui_ssh_test.py   Playwright:從開始畫面輸入 SSH 位址連線、commit
        ssh_password_test.py 真的 ssh 到 WSL 的 sshd:密碼登入、自動設定金鑰、只收金鑰的主機
@@ -99,7 +102,9 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
 
 ```
 node tests/run.mjs [其他既有 repo 路徑...]   # 既有 repo 只做唯讀比對
-node tests/remote_git.mjs                    # SSH 遠端模式,需要 WSL(WEBGIT_WSL=發行版名稱)
+node tests/remote_git.mjs                    # SSH 遠端模式;Windows 需要 WSL(WEBGIT_WSL=發行版名稱),Linux 直接跑
+node tests/remote_sync.mjs                   # fetch / pull / push
+node tests/ui_sync_test.mjs                  # 同上的瀏覽器 UI(Linux / macOS)
 python tests/ui_test.py
 python tests/ui_ssh_test.py                  # 需要 WSL
 python tests/ssh_password_test.py            # 需要 WSL 的 openssh-server(會建立測試帳號 wgtest)
@@ -107,8 +112,9 @@ python tests/ssh_password_test.py            # 需要 WSL 的 openssh-server(會
 
 ## 限制(誠實說明)
 
-- **不能 push / pull / fetch**:HTTPS 會被 GitHub 的 CORS 擋,要經 serve.py 轉接才做得到(還沒做)。
-  目前請搭配命令列做遠端同步。
+- **Fetch / Pull / Push 目前只有 SSH 遠端模式**(由遠端的 git 執行,走遠端已設好的金鑰或 credential helper;
+  WebGit 不會跳出帳號密碼視窗)。**本機資料夾模式還不能** push / pull / fetch:瀏覽器直連 GitHub 會被 CORS 擋,
+  之後要經 serve.py 轉接,目前請搭配命令列。
 - **本機資料夾只支援桌機版 Chromium 系瀏覽器**(Chrome / Edge / Brave / Opera)。手機與 Firefox / Safari 沒有資料夾讀寫 API(SSH 遠端不受限)。
 - **SSH 遠端**:主機要密碼時會跳出密碼欄,預設輸入一次後自動設定金鑰,之後免密碼;遠端需要 git 和一般的 Linux 指令(sh、head、cat)。
 - 讀不到 repo 外的設定(`~/.gitconfig`、`~/.config/git/ignore`、系統 `core.autocrlf`),
