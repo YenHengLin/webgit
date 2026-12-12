@@ -1,5 +1,5 @@
 // 歷史「載入更多」的瀏覽器測試(Node Playwright):450 個 commit,先顯示 400,按鈕後顯示全部。
-// 用 SSH 遠端的 local 模式開啟(Windows 請設 WEBGIT_WSL,比照 ui_sync_test.mjs)。
+// 用 SSH 遠端的 local 模式開啟(Windows 走 WSL,WEBGIT_WSL=發行版名稱,比照 ui_sync_test.mjs)。
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

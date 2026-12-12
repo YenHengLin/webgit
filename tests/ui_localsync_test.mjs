@@ -2,6 +2,7 @@
 // 第一次按同步會問路徑 → 填錯被擋、填對後經 serve.py 的本機 git 執行 → 用 git CLI 驗證。
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -21,7 +22,8 @@ const ENV = 'GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=T GIT_COM
 const G = (d, a) => sh(`cd '${d}' && ${ENV} git ${a} 2>&1`);
 const commit = (d, f, t, m) => { sh(`printf '${t}\\n' > '${d}/${f}'`); G(d, `add '${f}'`); G(d, `commit -qm '${m}'`); };
 
-const root = sh('mktemp -d /tmp/webgit-uilsync-XXXXXX');
+// 暫存資料夾由 Node 建立,路徑用 / 分隔:Git Bash 的 sh 和 Node 都看得懂(Windows 上 /tmp 兩邊不是同一個地方)
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'webgit-uilsync-')).replace(/\\/g, '/');
 const bare = `${root}/server.git`, me = `${root}/me`, peer = `${root}/peer`, other = `${root}/other`;
 sh(`git init -q --bare -b main '${bare}' && git clone -q '${bare}' '${peer}' 2>/dev/null`);
 G(peer, 'config user.name P'); G(peer, 'config user.email p@x');
@@ -31,7 +33,7 @@ G(me, 'config user.name M'); G(me, 'config user.email m@x');
 commit(other, 'x.txt', 'x', 'other only');
 
 const abs = (p) => (p ? path.join(me, p) : me);
-const srv = spawn('python3', [path.join(here, '..', 'serve.py'), String(PORT), '--no-browser'], { stdio: 'ignore' });
+const srv = spawn(process.platform === 'win32' ? 'python' : 'python3',[path.join(here, '..', 'serve.py'), String(PORT), '--no-browser'], { stdio: 'ignore' });
 const browser = await chromium.launch();
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT}/`)).ok) break; } catch { /* 等 */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -84,8 +86,10 @@ try {
   check('沒有頁面錯誤', errors.length === 0, errors.join('\n'));
 } finally {
   await browser.close();
-  srv.kill();
-  fs.rmSync(root, { recursive: true, force: true });
+  // Windows 關掉 python 不會連帶關掉它開的 sh(sh 的工作目錄在 root 裡,會擋住刪除),整棵程序樹一起關
+  if (process.platform === 'win32') { try { execFileSync('taskkill', ['/pid', String(srv.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* 已結束 */ } }
+  else srv.kill();
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 console.log(`\n${pass} 通過, ${fail} 失敗`);
 process.exit(fail ? 1 : 0);

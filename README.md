@@ -101,15 +101,23 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
 
 ## 測試
 
+全部測試都能在 Windows 上跑(遠端相關的走 WSL,`WEBGIT_WSL=發行版名稱`,預設 Ubuntu22.04);Linux / macOS 直接用本機 sh。
+
 ```
-node tests/run.mjs [其他既有 repo 路徑...]   # 既有 repo 只做唯讀比對
-node tests/remote_git.mjs                    # SSH 遠端模式(Linux 直接用本機 sh;Windows 需要 WSL,WEBGIT_WSL=發行版名稱)
-node tests/remote_sync.mjs                   # fetch / pull / push
-node tests/ui_sync_test.mjs                  # 瀏覽器 UI(需要 Node playwright;沒裝會提示並略過;Windows 走 WSL)
-python tests/ui_test.py
-python tests/ui_ssh_test.py                  # 需要 WSL
-python tests/ssh_password_test.py            # 需要 WSL 的 openssh-server(會建立測試帳號 wgtest)
+npm install && npx playwright install chromium   # 第一次:Node 版 Playwright(瀏覽器測試用)
+pip install playwright                           # Python 版 Playwright
+npm test                                         # 一次跑全部,最後印總表
+node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
 ```
+
+| 測試 | 內容 |
+|---|---|
+| `run.mjs [既有 repo...]` | WASM 引擎逐項和 git CLI 比對(既有 repo 只做唯讀比對) |
+| `remote_git.mjs` / `remote_sync.mjs` | SSH 遠端模式;fetch / pull / push |
+| `local_sync.mjs` | 本機資料夾模式的 fetch / pull / push(路徑含空白、中文、單引號) |
+| `run_timeout.py` | serve.py 指令逾時後能重連 |
+| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs` | Playwright 實際點畫面 |
+| `ssh_password_test.py` | 真的 ssh 到 WSL 的 sshd(需要 openssh-server,會建立測試帳號 wgtest) |
 
 ## 限制(誠實說明)
 

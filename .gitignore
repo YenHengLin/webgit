@@ -2,3 +2,4 @@ core/target/
 tests/screenshots/
 __pycache__/
 *.stackdump
+node_modules/

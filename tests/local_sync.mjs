@@ -1,8 +1,9 @@
 // 本機資料夾模式的 Fetch / Pull / Push(經 serve.py 的 local: 目標)測試:
 // WASM 引擎(git.js)開資料夾,同步動作交給 localsync.js(serve.py 在同一資料夾跑 git),再用 git CLI 驗證。
-// 用法: node tests/local_sync.mjs   (Linux / macOS)
+// 用法: node tests/local_sync.mjs   (Windows 需要 Git for Windows 的 sh;Linux / macOS 直接跑)
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCore } from '../web/wasm.js';
@@ -20,7 +21,9 @@ const ENV = 'GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=T GIT_COM
 const G = (d, a) => sh(`cd '${d}' && ${ENV} git ${a}`);
 const commit = (d, f, t, m) => { sh(`printf '${t}\\n' > '${d}/${f}'`); G(d, `add '${f}'`); G(d, `commit -qm '${m}'`); };
 
-const root = sh('mktemp -d /tmp/webgit-lsync-XXXXXX');
+// 暫存資料夾由 Node 建立:Windows 上 Git Bash 的 /tmp 和 Node 看到的 /tmp(D:\tmp)不是同一個地方,
+// 改用 C:/Users/.../Temp/... 這種兩邊都看得懂的路徑
+const root = (await fs.mkdtemp(path.join(os.tmpdir(), 'webgit-lsync-'))).replace(/\\/g, '/');
 const bare = `${root}/server.git`, me = `${root}/me`, peer = `${root}/peer`, other = `${root}/other`;
 sh(`git init -q --bare -b main '${bare}' && git clone -q '${bare}' '${peer}' 2>/dev/null`);
 G(peer, 'config user.name P'); G(peer, 'config user.email p@x');
