@@ -175,6 +175,56 @@ async function scenario(autocrlf) {
 const tryRun = async (fn) => { try { await fn(); return null; } catch (e) { return e; } };
 const fsckOk = (dir) => { try { git(dir, 'fsck', '--strict', '--no-progress'); return true; } catch (e) { console.log(e.stdout, e.stderr); return false; } };
 
+/** .gitattributes 的換行屬性(text / text=auto / eol / binary / 巢狀 / info/attributes):和 git 存入、取出的結果逐 byte 比對 */
+async function attributesCases() {
+  console.log('\n== .gitattributes 換行屬性');
+  const files = {
+    'a.txt': 'a\r\nb\r\n', 'run.bat': 'echo\r\nx\r\n', 'x.sh': 'echo\r\ny\r\n', 'img.bin': 'P\0\r\nQ\r\n',
+    'docs/n.md': 'm\r\nn\r\n', 'docs/sub/o.txt': 'o\r\np\r\n', 'keep.txt': 'k\r\nk\r\n', 'lf.txt': 'l\nl\n',
+    'lonecr.txt': 'a\r\r\nb\r\n', // 有單獨的 CR:text=auto 視為二進位,不轉
+    'old.txt': 'o\r\nx\r\ny\r\n', // index 裡的舊版本就有 CRLF:text=auto 不轉
+  };
+  const attrs = {
+    '.gitattributes': '* text=auto\n*.bat text eol=crlf\n*.sh text eol=lf\n*.bin binary\n',
+    'docs/.gitattributes': '*.md -text\nsub/*.txt eol=crlf\n',
+  };
+  const make = async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webgit-attr-'));
+    git(dir, 'init', '-q', '-b', 'main');
+    git(dir, 'config', 'core.autocrlf', 'false');
+    await write(dir, 'old.txt', 'o\r\nx\r\n'); git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'before attrs');
+    for (const [p, t] of Object.entries(attrs)) await write(dir, p, t);
+    git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'attrs');
+    await write(dir, '.git/info/attributes', 'keep.txt -text\n');
+    for (const [p, t] of Object.entries(files)) await write(dir, p, t);
+    return dir;
+  };
+  const dir = await make(), twin = await make();
+  const repo = await Repo.open(nodeFs(dir), core);
+  await repo.stage(Object.keys(files));
+  git(twin, 'add', '.');
+  const ls = (d) => git(d, 'ls-files', '-s');
+  check('暫存:每個檔案存入的 blob 和 git add 一樣', ls(dir) === ls(twin), `\n${ls(dir)}\n--- git ---\n${ls(twin)}`);
+  await compareStatus(dir, repo, '暫存後');
+
+  git(dir, 'commit', '-qm', 'files'); git(twin, 'commit', '-qm', 'files');
+  git(dir, 'checkout', '-qb', 'empty'); git(dir, 'rm', '-q', ...Object.keys(files), ...Object.keys(attrs)); git(dir, 'commit', '-qm', 'empty');
+  await compareStatus(dir, repo, '切到沒有 .gitattributes 的分支');
+  await repo.checkout('main'); // WebGit 把檔案寫回工作目錄
+  for (const p of Object.keys(files)) await fs.rm(path.join(twin, p));
+  git(twin, 'checkout', '-q', '--', '.');
+  const diffs = [];
+  for (const p of Object.keys(files)) {
+    const [m, g] = await Promise.all([fs.readFile(path.join(dir, p)), fs.readFile(path.join(twin, p))]);
+    if (!m.equals(g)) diffs.push(`${p}: ${JSON.stringify(m.toString('latin1'))} vs git ${JSON.stringify(g.toString('latin1'))}`);
+  }
+  check('取出:每個檔案寫出的換行和 git checkout 一樣', !diffs.length, diffs.join('\n    '));
+  await compareStatus(dir, repo, '取出後');
+  check('fsck', fsckOk(dir));
+  repo.close();
+  for (const d of [dir, twin]) await fs.rm(d, { recursive: true, force: true });
+}
+
 /** 驗收回報的三個寫入錯誤:取消暫存刪除、submodule gitlink、merge 中 commit */
 async function edgeCases() {
   console.log('\n== 邊界案例:取消暫存刪除 / submodule / merge');
@@ -687,6 +737,7 @@ ${git(d2, 'log', '-1', '--format=%B')}`);
 await scenario(false);
 await scenario(true);
 await edgeCases();
+await attributesCases();
 await conflictCases();
 await mergeFileFuzz();
 await opsCases();

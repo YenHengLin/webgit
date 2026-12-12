@@ -11,6 +11,7 @@
 //   write(path, bytes, {exec}) 設定可執行權限,symlink(path, target) 建立 symlink
 
 import { parseIgnore, isIgnored } from './ignore.js';
+import { parseAttributes, attrsFor, eolPolicy, textStats, statsBinary } from './attributes.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -43,6 +44,7 @@ export class Repo {
       throw new GitError('這個資料夾不是 git 儲存庫(找不到 .git/HEAD)');
     }
     await r.loadConfig();
+    await r.loadAttributes();
     await r.loadPacks();
     return r;
   }
@@ -69,6 +71,12 @@ export class Repo {
     const ac = (cfg['core.autocrlf'] || this.opts?.autocrlf || 'false').toLowerCase();
     this.crlfIn = ac === 'true' || ac === 'input';
     this.crlfOut = ac === 'true';
+    this.eolOpts = {
+      autocrlf: ac, eol: (cfg['core.eol'] || 'native').toLowerCase(),
+      // core.eol=native:和 Git for Windows 一樣,Windows 上取出時用 CRLF
+      nativeCrlf: this.opts?.nativeEol ? this.opts.nativeEol === 'crlf'
+        : /^win/i.test(globalThis.navigator?.platform || globalThis.process?.platform || ''),
+    };
     // 檔案系統分得出可執行檔 / symlink 時,和 git 一樣把它們記進 index(core.filemode / core.symlinks)
     this.filemode = !!this.fs.posix && (cfg['core.filemode'] || 'true').toLowerCase() !== 'false';
     this.symlinks = !!this.fs.posix && (cfg['core.symlinks'] || 'true').toLowerCase() !== 'false';
@@ -81,10 +89,71 @@ export class Repo {
     return fallback;
   }
 
-  /** 工作目錄檔案的 blob oid(symlink 的內容是指向的路徑,不做換行轉換) */
-  async hashWork(path, st) {
+  /**
+   * 讀 .gitattributes 的換行規則:根目錄 → 巢狀目錄(由淺到深)→ .git/info/attributes,後面的優先。
+   * 巢狀的只找 index 裡有的(未追蹤的 .gitattributes 不算)。status / stage 開始時重新讀。
+   */
+  async loadAttributes(entries) {
+    if (!entries) entries = (await this.readIndex().catch(() => ({ entries: [] }))).entries;
+    const paths = entries.filter((e) => e.stage === 0 && e.path.endsWith('/.gitattributes')).map((e) => e.path);
+    await this._setAttributes(['.gitattributes', ...paths], (p) => this.readText(p));
+  }
+
+  /**
+   * checkout / 合併結果寫進工作目錄之前:改用「目標版本」的 .gitattributes(和 git 一樣),
+   * 否則從沒有 .gitattributes 的分支切過去時,換行會照舊分支的規則寫。files:路徑 → { oid }
+   */
+  async loadAttributesFrom(files) {
+    const paths = [...files.keys()].filter((p) => p === '.gitattributes' || p.endsWith('/.gitattributes'));
+    await this._setAttributes(paths, async (p) => (files.get(p)?.oid ? dec.decode(await this.blobBytes(files.get(p).oid)) : null));
+  }
+
+  async _setAttributes(paths, readText) {
+    const rules = [];
+    const sorted = [...new Set(paths)].sort((a, b) => a.split('/').length - b.split('/').length);
+    for (const p of sorted) {
+      const t = await readText(p).catch(() => null);
+      if (t) rules.push(...parseAttributes(t, p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : ''));
+    }
+    const info = await this.readText('.git/info/attributes');
+    if (info) rules.push(...parseAttributes(info, ''));
+    this.attrRules = rules;
+  }
+
+  /** 這個檔案存入 / 取出時的換行轉換:{ in, out },值為 false | 'auto' | 'text' */
+  eolFor(path) {
+    return eolPolicy(attrsFor(this.attrRules || [], path), this.eolOpts);
+  }
+
+  /**
+   * 存入時要不要把 CRLF 轉成 LF。symlink 不轉;'auto'(text=auto 或 core.autocrlf)和 git 一樣:
+   * 二進位檔、有單獨 CR 的檔案、index 裡的舊版本本來就有 CR 時都不轉。
+   */
+  async crlfInFor(path, st, data, indexOid) {
+    if (st?.mode === 'link') return false;
+    const mode = this.eolFor(path).in;
+    if (mode !== 'auto') return !!mode;
+    const s = textStats(data);
+    if (!s.crlf || statsBinary(s)) return false;
+    if (indexOid) {
+      const old = await this.blobBytes(indexOid).catch(() => null);
+      if (old && old.includes(13)) return false;
+    }
+    return true;
+  }
+
+  /** 取出時要不要把 LF 轉成 CRLF;'auto' 時檔案已經有 CR 或是二進位檔就不動(和 git 一樣) */
+  crlfOutFor(path, data) {
+    const mode = this.eolFor(path).out;
+    if (mode !== 'auto') return !!mode;
+    const s = textStats(data);
+    return s.lonelf > 0 && !s.crlf && !statsBinary(s);
+  }
+
+  /** 工作目錄檔案的 blob oid(indexOid:index 裡目前的版本,給 text=auto 的判斷用) */
+  async hashWork(path, st, indexOid) {
     const data = await this.fs.read(path);
-    return this.core.hashObject('blob', data, st?.mode === 'link' ? false : this.crlfIn);
+    return this.core.hashObject('blob', data, await this.crlfInFor(path, st, data, indexOid));
   }
 
   // ------------------------------------------------------------ 物件
@@ -394,6 +463,7 @@ export class Repo {
     const head = await this.head();
     const headFiles = head.oid ? await this.flattenTree((await this.readCommit(head.oid)).tree) : new Map();
     const idx = await this.readIndex();
+    await this.loadAttributes(idx.entries);
     const index = new Map();
     const conflicts = new Set();
     for (const e of idx.entries) {
@@ -415,7 +485,7 @@ export class Repo {
       const st = work.get(path) || (await this.fs.stat(path));
       const modeChanged = st && this.workMode(st, e.mode) !== e.mode; // chmod +x 也算修改(和 git 一樣)
       if (st && !modeChanged && st.size === e.size && Math.floor(st.mtimeMs / 1000) === e.mtimeS) continue; // stat 沒變,視為未修改
-      const oid = await this.hashWork(path, st);
+      const oid = await this.hashWork(path, st, e.oid);
       if (oid !== e.oid || modeChanged) unstaged.push({ path, status: 'M', oldOid: e.oid });
     }
     const untracked = [...work.keys()].filter((p) => !index.has(p) && !conflicts.has(p)).sort();
@@ -434,6 +504,7 @@ export class Repo {
   /** git add <paths>(檔案不存在則從 index 移除,即 git add 對刪除的行為) */
   async stage(paths) {
     const idx = await this.readIndex();
+    await this.loadAttributes(idx.entries);
     const map = new Map(idx.entries.map((e) => [e.path + ':' + e.stage, e]));
     for (const path of paths) {
       if (map.get(path + ':0')?.mode === GITLINK || path.endsWith('/')) continue; // gitlink / 巢狀 repo 不以檔案方式加入
@@ -443,8 +514,8 @@ export class Repo {
       const data = await this.fs.read(path);
       if (!data) { map.delete(path + ':0'); continue; }
       const st = this.fs.posix ? await this.fs.stat(path) : null;
-      const oid = await this.writeObject('blob', data, st?.mode === 'link' ? false : this.crlfIn);
       const old = map.get(path + ':0');
+      const oid = await this.writeObject('blob', data, await this.crlfInFor(path, st, data, old?.oid));
       map.set(path + ':0', await this.indexEntryFor(path, oid, this.workMode(st, old ? old.mode : conflictMode ?? 0o100644)));
     }
     await this.writeIndex([...map.values()]);
@@ -513,7 +584,7 @@ export class Repo {
     const m = typeof mode === 'string' ? parseInt(mode, 8) : mode;
     let data = await this.blobBytes(oid);
     if (m === 0o120000 && this.symlinks) return this.fs.symlink(path, dec.decode(data));
-    if (this.crlfOut && m !== 0o120000) data = this.core.lfToCrlf(data);
+    if (m !== 0o120000 && this.crlfOutFor(path, data)) data = this.core.lfToCrlf(data);
     if (this.filemode) await this.fs.write(path, data, { exec: m === 0o100755 });
     else await this.fs.write(path, data);
   }
@@ -725,7 +796,7 @@ export class Repo {
   }
 
   async writeWorkBytes(path, data) {
-    await this.fs.write(path, this.crlfOut ? this.core.lfToCrlf(data) : data);
+    await this.fs.write(path, this.crlfOutFor(path, data) ? this.core.lfToCrlf(data) : data);
   }
 
   /**
@@ -736,6 +807,7 @@ export class Repo {
     const untracked = new Set(st.untracked);
     const clobber = [...clean.keys(), ...conflicts.keys()].filter((p) => !from.has(p) && untracked.has(p));
     if (clobber.length) throw new GitError(`以下未追蹤檔案會被覆蓋,請先移走或刪除:\n${clobber.slice(0, 10).join('\n')}`);
+    await this.loadAttributesFrom(clean);
     const idx = await this.readIndex();
     const old = new Map(idx.entries.filter((e) => e.stage === 0).map((e) => [e.path, e]));
     const gone = (p) => !clean.has(p) && !conflicts.has(p);
@@ -1089,7 +1161,8 @@ export class Repo {
       else {
         const st = this.fs.posix ? await this.fs.stat(u.path) : null;
         const prev = w.get(u.path);
-        w.set(u.path, { ...prev, oid: await this.writeObject('blob', await this.fs.read(u.path), st?.mode === 'link' ? false : this.crlfIn), mode: this.workMode(st, prev?.mode) });
+        const data = await this.fs.read(u.path);
+        w.set(u.path, { ...prev, oid: await this.writeObject('blob', data, await this.crlfInFor(u.path, st, data, prev?.oid)), mode: this.workMode(st, prev?.mode) });
       }
     }
     const parents = [head.oid, iCommit];
@@ -1097,7 +1170,8 @@ export class Repo {
       const ue = [];
       for (const p of untracked) {
         const st = this.fs.posix ? await this.fs.stat(p) : null;
-        ue.push({ path: p, oid: await this.writeObject('blob', await this.fs.read(p), st?.mode === 'link' ? false : this.crlfIn), mode: this.workMode(st) });
+        const data = await this.fs.read(p);
+        ue.push({ path: p, oid: await this.writeObject('blob', data, await this.crlfInFor(p, st, data)), mode: this.workMode(st) });
       }
       parents.push(await this._writeCommit(await this.writeTreeFromIndex(ue), [], `untracked files on ${desc}`));
     }
@@ -1217,6 +1291,7 @@ export class Repo {
 
     const idx = await this.readIndex();
     const oldIndex = new Map(idx.entries.map((e) => [e.path, e]));
+    await this.loadAttributesFrom(next);
     // gitlink 是目錄,不刪(git 也只會留下空的 submodule 目錄)
     for (const [p, f] of cur) if (!next.has(p) && f.mode !== '160000') await this.fs.remove(p).catch(() => {});
     const entries = [];

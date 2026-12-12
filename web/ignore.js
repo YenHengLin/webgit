@@ -1,6 +1,6 @@
 // .gitignore 比對(涵蓋常見語法:*, **, ?, [..], 開頭 /, 結尾 /, ! 反向)
 
-function globToRegex(glob) {
+export function globToRegex(glob) {
   let re = '';
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];

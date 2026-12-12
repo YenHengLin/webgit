@@ -132,5 +132,6 @@ node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
   合併以檔案路徑為準、不偵測改名;不支援互動式 rebase、cherry-pick merge commit;
   工作目錄有未 commit 的修改時會請你先 commit 或 stash。
 - **submodule**:只保留指標(gitlink),不會誤報變更、暫存或切換分支時也不會把它從 index 刪掉;不顯示 submodule 內部的變更。
-- 未支援:`.gitattributes` 的 eol / filter(含 Git LFS)、
+- `.gitattributes` 的換行規則(`text`、`text=auto`、`eol=lf/crlf`、`binary`,含子目錄與 `.git/info/attributes`)照 git 處理。
+- 未支援:`.gitattributes` 的 filter(含 Git LFS)、
   split index / sparse index(偵測到會拒絕寫入 index,不會弄壞 repo)。

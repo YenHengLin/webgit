@@ -946,7 +946,7 @@ async function showSelectedDiff() {
 
 async function worktreeBlob(path) {
   const raw = (await S.fs.read(path)) || new Uint8Array();
-  if (!S.repo.crlfIn) return raw;
+  if (!(S.repo.crlfInFor ? await S.repo.crlfInFor(path, null, raw) : S.repo.crlfIn)) return raw;
   // 與 git 一樣先正規化成 LF 再比
   return new TextEncoder().encode(new TextDecoder().decode(raw).replace(/\r\n/g, '\n'));
 }
