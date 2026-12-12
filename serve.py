@@ -201,6 +201,7 @@ class Session:
         self.password = password
         self.lock = threading.Lock()
         self.err = []
+        self.timed_out = False
         host, port, path = parse_target(target)
         override = os.environ.get("WEBGIT_SSH_CMD", "")
         remote = "exec sh -c '%s' webgit %s" % (LOOP, quote_path(path))
@@ -273,9 +274,14 @@ class Session:
         return buf
 
     def run(self, script, stdin=b""):
-        """在遠端工作目錄執行一段 sh 腳本,回傳 (結束碼, stdout, stderr)"""
+        """在遠端工作目錄執行一段 sh 腳本,回傳 (結束碼, stdout, stderr)。
+        超過 RUN_TIMEOUT 秒沒結束(例如 fetch 卡在網路)就砍掉連線並回報,不讓後面的請求永遠排隊。"""
         script = script.encode() if isinstance(script, str) else script
         with self.lock:
+            timer = threading.Timer(RUN_TIMEOUT, self._timeout)
+            timer.daemon = True
+            self.timed_out = False
+            timer.start()
             try:
                 self.proc.stdin.write(b"%d %d\n" % (len(script), len(stdin)) + script + stdin)
                 self.proc.stdin.flush()
@@ -287,8 +293,16 @@ class Session:
                 err = self._read(el)
             except (OSError, EOFError, ValueError):
                 self.close()
+                if self.timed_out:
+                    raise SshError("指令超過 %d 秒沒有結束,已中斷連線(網路卡住?)。再試一次會自動重連。" % RUN_TIMEOUT) from None
                 raise self._broken() from None
+            finally:
+                timer.cancel()
         return code, out, err
+
+    def _timeout(self):
+        self.timed_out = True
+        self.close()
 
     def close(self):
         try:
@@ -304,6 +318,7 @@ def quote_path(p):
     return shlex.quote(p)
 
 
+RUN_TIMEOUT = int(os.environ.get("WEBGIT_RUN_TIMEOUT") or 900)  # 單一指令最久秒數(push 大 repo 也夠用)
 SESSIONS = {}  # sid -> Session
 SESSIONS_LOCK = threading.Lock()
 PASSWORDS = {}  # target -> 密碼:用密碼登入的連線斷掉時自動重連用,只在記憶體,關掉 serve.py 就消失

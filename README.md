@@ -114,6 +114,7 @@ python tests/ssh_password_test.py            # 需要 WSL 的 openssh-server(會
 ## 限制(誠實說明)
 
 - **Fetch / Pull / Push**:SSH 遠端模式由遠端主機的 git 執行;**本機資料夾模式要用 `python serve.py` 開啟**,第一次按同步會問資料夾的完整路徑,之後由本機的 git 執行(認證用你電腦上現成的 SSH 金鑰 / credential helper)。電腦上沒有 git、或用 GitHub Pages 線上版時不能同步(瀏覽器直連 GitHub 會被 CORS 擋,設計見 docs/design-local-sync.md)。
+- **指令逾時**:serve.py 執行的單一 git 指令超過 15 分鐘沒結束(例如網路卡住)會被中斷並提示,再按一次自動重連;可用環境變數 `WEBGIT_RUN_TIMEOUT`(秒)調整。
 - **本機資料夾只支援桌機版 Chromium 系瀏覽器**(Chrome / Edge / Brave / Opera)。手機與 Firefox / Safari 沒有資料夾讀寫 API(SSH 遠端不受限)。
 - **SSH 遠端**:主機要密碼時會跳出密碼欄,預設輸入一次後自動設定金鑰,之後免密碼;遠端需要 git 和一般的 Linux 指令(sh、head、cat)。
 - 讀不到 repo 外的設定(`~/.gitconfig`、`~/.config/git/ignore`、系統 `core.autocrlf`),
