@@ -105,7 +105,7 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
 node tests/run.mjs [其他既有 repo 路徑...]   # 既有 repo 只做唯讀比對
 node tests/remote_git.mjs                    # SSH 遠端模式(Linux 直接用本機 sh;Windows 需要 WSL,WEBGIT_WSL=發行版名稱)
 node tests/remote_sync.mjs                   # fetch / pull / push
-node tests/ui_sync_test.mjs                  # 瀏覽器 UI(需要 playwright)
+node tests/ui_sync_test.mjs                  # 瀏覽器 UI(需要 Node playwright;沒裝會提示並略過;Windows 走 WSL)
 python tests/ui_test.py
 python tests/ui_ssh_test.py                  # 需要 WSL
 python tests/ssh_password_test.py            # 需要 WSL 的 openssh-server(會建立測試帳號 wgtest)

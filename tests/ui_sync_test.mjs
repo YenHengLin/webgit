@@ -1,17 +1,27 @@
-// SSH 遠端模式的 Fetch / Pull / Push 瀏覽器測試(Node Playwright;Linux / macOS 直接用本機 sh)。
+// SSH 遠端模式的 Fetch / Pull / Push 瀏覽器測試(Node Playwright)。
+// Linux / macOS 直接用本機 sh;Windows 用 WSL(WEBGIT_WSL=發行版名稱,預設 Ubuntu22.04),比照 tests/remote_git.mjs。
 // 流程:bare 「伺服器」+ 兩份 clone → 在 UI 看 ahead/behind、按 Push / Fetch / Pull,最後用 git CLI 驗證。
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { chromium } = require('playwright');
+let chromium;
+try { ({ chromium } = require('playwright')); } catch {
+  console.log('略過:找不到 Node 的 playwright。安裝:npm i -D playwright && npx playwright install chromium');
+  process.exit(0);
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 8890 + Math.floor(Math.random() * 50);
 let pass = 0, fail = 0;
 const check = (n, c, d = '') => (c ? (pass++, console.log('  ✓', n)) : (fail++, console.log('  ✗', n, d)));
-const sh = (cmd) => execFileSync('sh', ['-c', cmd], { encoding: 'utf8' }).replace(/\n$/, '');
+// Windows 用 WSL;Linux / macOS 直接用本機的 sh(serve.py 的 WEBGIT_SSH_CMD=local)
+const native = process.platform !== 'win32' && !process.env.WEBGIT_WSL;
+const distro = process.env.WEBGIT_WSL || 'Ubuntu22.04';
+const sh = (cmd) => (native
+  ? execFileSync('sh', ['-c', cmd], { encoding: 'utf8' })
+  : execFileSync('wsl', ['-d', distro, '-e', 'sh', '-c', cmd], { encoding: 'utf8', env: { ...process.env, WSLENV: '' } })).replace(/\n$/, '');
 const ENV = 'GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@x';
 const G = (d, a) => sh(`cd '${d}' && ${ENV} git ${a} 2>&1`);
 const commit = (d, f, t, m) => { sh(`printf '${t}\\n' > '${d}/${f}'`); G(d, `add '${f}'`); G(d, `commit -qm '${m}'`); };
@@ -23,7 +33,7 @@ G(peer, 'config user.name P'); G(peer, 'config user.email p@x');
 commit(peer, 'a.txt', 'a', 'base'); G(peer, 'push -q -u origin main');
 sh(`git clone -q '${bare}' '${me}' 2>/dev/null`); G(me, 'config user.name M'); G(me, 'config user.email m@x');
 
-const srv = spawn('python3', [path.join(here, '..', 'serve.py'), String(PORT), '--no-browser'], { env: { ...process.env, WEBGIT_SSH_CMD: 'local' }, stdio: 'ignore' });
+const srv = spawn(process.platform === 'win32' ? 'python' : 'python3', [path.join(here, '..', 'serve.py'), String(PORT), '--no-browser'], { env: { ...process.env, WEBGIT_SSH_CMD: native ? 'local' : JSON.stringify(['wsl', '-d', distro, '-e']), PYTHONIOENCODING: 'utf-8' }, stdio: 'ignore' });
 const browser = await chromium.launch();
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT}/`)).ok) break; } catch { /* 等 */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -32,7 +42,7 @@ try {
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(`http://localhost:${PORT}/`);
   await page.waitForFunction("!document.querySelector('#ssh-target').disabled");
-  await page.fill('#ssh-target', `local:${me}`);
+  await page.fill('#ssh-target', `${native ? 'local' : 'wsl'}:${me}`);
   await page.click('#btn-ssh');
   await page.waitForSelector('#repo-info:not([hidden])');
   const badge = async () => (await page.textContent('#sync-badge')).trim();
