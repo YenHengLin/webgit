@@ -87,7 +87,7 @@ function clickable(el, onActivate) {
 
 let core = null;
 // op = 進行到一半的 merge / cherry-pick / revert / rebase;stashes = 收起來的修改
-const S = { repo: null, fs: null, name: '', head: null, refs: [], status: null, merge: null, op: null, stashes: [], detailOpen: true };
+const S = { repo: null, fs: null, name: '', head: null, refs: [], status: null, merge: null, op: null, stashes: [], detailOpen: true, logLimit: 400 };
 
 // ------------------------------------------------------------ 共用 UI
 let toastTimer;
@@ -366,7 +366,7 @@ function renderOpBanner() {
 
 // ---------- 左上:分支。點一下 = 中間只看這個分支的 commit;點兩下 = 切換過去
 function setFilter(name) {
-  S.filter = name;
+  S.filter = name; S.logLimit = 400;
   renderRefs();
   renderLog();
 }
@@ -1021,7 +1021,7 @@ async function renderLog() {
     $('wip-row').classList.toggle('dirty', n > 0);
     $('wip-base').textContent = n ? '' : '沒有修改';
     $('log-filter').placeholder = `搜尋 ${label || ''} 的 commit`;
-    const commits = await repo.log(starts.filter(Boolean), 400);
+    const commits = await repo.log(starts.filter(Boolean), S.logLimit);
     const labels = new Map();
     const addLabel = (oid, el) => { if (!labels.has(oid)) labels.set(oid, []); labels.get(oid).push(el); };
     if (S.head.detached && S.head.oid) addLabel(S.head.oid, h('span', { class: 'label head', title: '目前位置(不在分支上)' }, 'HEAD'));
@@ -1057,7 +1057,11 @@ async function renderLog() {
     $('log').replaceChildren(frag);
     placeDetail();
     if (q && !shown) $('log').append(h('div', { class: 'log-more' }, `找不到符合「${q}」的 commit。`));
-    if (commits.length >= 400) $('log').append(h('div', { class: 'log-more' }, '只顯示最近 400 個 commit。'));
+    if (commits.length >= S.logLimit) {
+      const more = h('button', { class: 'small-btn log-more-btn', type: 'button' }, `載入更多(目前 ${commits.length} 筆)`);
+      more.addEventListener('click', () => { S.logLimit += 400; renderLog(); });
+      $('log').append(h('div', { class: 'log-more' }, more));
+    }
   });
 }
 
