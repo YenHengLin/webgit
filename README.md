@@ -116,7 +116,7 @@ node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
 | `remote_git.mjs` / `remote_sync.mjs` | SSH 遠端模式;fetch / pull / push |
 | `local_sync.mjs` | 本機資料夾模式的 fetch / pull / push(路徑含空白、中文、單引號) |
 | `run_timeout.py` | serve.py 指令逾時後能重連 |
-| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs` | Playwright 實際點畫面 |
+| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs` | Playwright 實際點畫面(`ui_recent_test`:同名資料夾的「最近開過」) |
 | `ssh_password_test.py` | 真的 ssh 到 WSL 的 sshd(需要 openssh-server,會建立測試帳號 wgtest) |
 
 ## 限制(誠實說明)

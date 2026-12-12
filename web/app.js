@@ -123,14 +123,15 @@ function applyTheme() {
 }
 
 // ------------------------------------------------------------ 開啟儲存庫
-async function openWithFs(fs, name) {
+/** recent:從「最近開過」或資料夾選擇器開的那一筆({ id, handle }),用來分辨同名資料夾 */
+async function openWithFs(fs, name, recent = null) {
   return busy('讀取專案…', async () => {
     S.repo?.close();
     const st = settings();
     // SSH 遠端:由遠端的 git 指令計算;本機資料夾:WASM 引擎直接讀 .git
     const repo = fs.cli ? await CliRepo.open(fs) : await Repo.open(fs, core, { autocrlf: st.autocrlf, extraIgnore: st.ignore });
     if (st.name || st.email) repo.author = { name: st.name || repo.identity().name, email: st.email || repo.identity().email };
-    Object.assign(S, { repo, fs, name, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined });
+    Object.assign(S, { repo, fs, name, recentId: recent?.id || null, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined });
     $('welcome').hidden = true;
     $('app').hidden = false;
     $('repo-info').hidden = false;
@@ -141,14 +142,23 @@ async function openWithFs(fs, name) {
     $('btn-switch-repo').title = fs.remote ? `遠端:${fs.remote}(點這裡開其他專案)` : '開啟其他專案';
     document.title = `${name} · WebGit`;
     applyLayout();
+    if (recent?.handle) rememberHandle(recent.handle, { hint: repoHint(repo) }).catch(() => {}); // 下次在「最近開過」分辨同名資料夾
     S.bridge = !fs.cli && !!S.serve; // 本機資料夾 + 有 serve.py:Fetch / Pull / Push 經 serve.py 的本機 git
     if (S.bridge) await reconnectSyncer();
     await refresh();
   });
 }
 
+/** 專案的辨識文字:origin 的 owner/repo(git@host:owner/repo.git、https://host/owner/repo 都可) */
+function repoHint(repo) {
+  const url = repo.config?.['remote.origin.url'];
+  const m = url && url.match(/([^/:]+\/[^/:]+?)(?:\.git)?\/?$/);
+  return m ? m[1] : '';
+}
+
 // ---- 本機資料夾的同步橋接
-const syncPathKey = () => `webgit.syncpath.${S.name}`;
+// 以「最近開過」那一筆的 id 為 key:用名稱的話,兩個同名資料夾會共用路徑,同步到另一個資料夾
+const syncPathKey = () => `webgit.syncpath.${S.recentId || S.name}`;
 async function reconnectSyncer() {
   let p = '';
   try { p = localStorage.getItem(syncPathKey()) || ''; } catch { /* 無痕模式 */ }
@@ -178,8 +188,7 @@ async function syncer() {
 async function pickFolder() {
   try {
     const handle = await window.showDirectoryPicker({ mode: 'readwrite', id: 'webgit' });
-    await rememberHandle(handle);
-    await openWithFs(fsaFs(handle), handle.name);
+    await openWithFs(fsaFs(handle), handle.name, await rememberHandle(handle));
   } catch (e) {
     if (e.name !== 'AbortError') toast(e.message, 'err');
   }
@@ -261,10 +270,15 @@ async function renderRecent() {
   const ssh = $('ssh-target').disabled ? [] : sshRecent();
   $('recent-wrap').hidden = !list.length && !ssh.length;
   $('recent').replaceChildren(
-    ...list.map((handle) => h('button', {
-      title: `重新開啟 ${handle.name}`,
-      onclick: async () => { if (await ensurePermission(handle)) openWithFs(fsaFs(handle), handle.name); },
-    }, icon('clock'), handle.name)),
+    ...list.map(({ handle, hint, at }) => {
+      // 同名的資料夾:附上 origin(owner/repo),沒有的話附上次開啟的時間
+      const dup = list.filter((e) => e.handle.name === handle.name).length > 1;
+      const sub = hint || (dup && at ? `上次 ${new Date(at).toLocaleString()}` : '');
+      return h('button', {
+        title: `重新開啟 ${handle.name}${sub ? `(${sub})` : ''}`,
+        onclick: async () => { if (await ensurePermission(handle)) openWithFs(fsaFs(handle), handle.name, await rememberHandle(handle)); },
+      }, icon('clock'), handle.name, sub && h('span', { class: 'recent-hint' }, sub));
+    }),
     ...ssh.map((t) => h('button', { title: `透過 SSH 重新連線 ${t}`, onclick: () => { $('ssh-target').value = t; connectSsh(t); } }, icon('server'), t)),
   );
 }

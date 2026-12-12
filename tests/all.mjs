@@ -16,6 +16,7 @@ const TESTS = [
   ['ui_sync_test', 'node', 'ui_sync_test.mjs'],
   ['ui_localsync_test', 'node', 'ui_localsync_test.mjs'],
   ['ui_logmore_test', 'node', 'ui_logmore_test.mjs'],
+  ['ui_recent_test', 'node', 'ui_recent_test.mjs'],
   ['run_timeout', py, 'run_timeout.py'],
   ['ui_test', py, 'ui_test.py'],
   ['ui_ssh_test', py, 'ui_ssh_test.py'],

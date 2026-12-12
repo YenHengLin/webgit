@@ -113,6 +113,7 @@ span.n:empty { display: none; }
 .ssh-pw .hint { margin: 4px 0 0; }
 .notice.err { color: var(--del); background: var(--del-bg); border: 1px solid color-mix(in srgb, var(--del) 35%, transparent); }
 .recent button { font-family: var(--mono); font-size: 13px; }
+.recent .recent-hint { margin-left: 8px; color: var(--muted); font-size: 12px; }
 .notice { display: flex; gap: 8px; align-items: flex-start; border-radius: var(--r); padding: 9px 12px; font-size: 13px; }
 .notice i[data-icon] { margin-top: 2px; }
 .notice.warn { color: var(--mod); background: var(--mod-bg); border: 1px solid color-mix(in srgb, var(--mod) 35%, transparent); }

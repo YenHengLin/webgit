@@ -88,14 +88,27 @@ async function tx(mode, fn) {
     t.onerror = () => rej(t.error);
   });
 }
-export async function rememberHandle(handle) {
-  const list = (await recentHandles()).filter((h) => h.name !== handle.name);
-  list.unshift(handle);
-  await tx('readwrite', (s) => s.put(list.slice(0, 8), 'recent'));
+/**
+ * 記住開過的資料夾。用 isSameEntry 判斷是不是同一個資料夾(不能用名稱:不同位置的資料夾可能同名)。
+ * 每筆有固定的 id(其他以資料夾為單位的設定,例如同步路徑,用它當 key)與 hint(例如 origin 的 owner/repo)。
+ * extra 會合併進這一筆。回傳這一筆 { id, handle, hint, at }
+ */
+export async function rememberHandle(handle, extra = {}) {
+  const list = await recentHandles();
+  let old = null;
+  for (const e of list) if (await e.handle.isSameEntry(handle).catch(() => false)) { old = e; break; }
+  const entry = { ...old, id: old?.id || newId(), ...extra, handle, at: Date.now() };
+  const rest = list.filter((e) => e !== old);
+  await tx('readwrite', (s) => s.put([entry, ...rest].slice(0, 8), 'recent'));
+  return entry;
 }
+/** 最近開過的資料夾,新的在前。舊版只存 handle,讀出來時補成 { id: null, handle } */
 export async function recentHandles() {
-  try { return (await tx('readonly', (s) => s.get('recent'))) || []; } catch { return []; }
+  let raw;
+  try { raw = (await tx('readonly', (s) => s.get('recent'))) || []; } catch { return []; }
+  return raw.map((x) => (x && x.handle ? x : { id: null, handle: x }));
 }
+const newId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 export async function ensurePermission(handle) {
   const opts = { mode: 'readwrite' };
   if ((await handle.queryPermission(opts)) === 'granted') return true;
