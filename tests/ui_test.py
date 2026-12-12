@@ -604,6 +604,35 @@ def main():
         confirm_op()
         check("放棄合併:回到合併前、工作目錄乾淨", git(repo, "rev-parse", "HEAD") == before and git(repo, "status", "--porcelain") == "" and not (repo / ".git/MERGE_HEAD").exists() and page.is_hidden("#merge-banner"))
 
+        # 6b) cherry-pick 有衝突、解到一半 →「放棄 cherry-pick」
+        page.click("#branches li:has-text('所有分支')"); idle()
+        page.locator("#log .row", has_text="ui 再改").first.click(button="right")
+        menu_click("Cherry-pick 到 rb")
+        confirm_op()
+        page.wait_for_selector("#merge-banner:not([hidden])")
+        idle()
+        wtext("conf.txt", "解到一半\n")  # 使用者已經改了一部分
+        refresh_ui()
+        check("cherry-pick 有衝突:提示列有「放棄 cherry-pick」", "Cherry-pick 進行中" in page.inner_text("#merge-banner") and page.locator("#merge-banner button", has_text="放棄 cherry-pick").count() == 1, page.inner_text("#merge-banner"))
+        page.screenshot(path=str(SHOTS / "8-abort-cherry-pick.png"))
+        page.locator("#merge-banner button", has_text="放棄 cherry-pick").click()
+        confirm_op()
+        check("放棄 cherry-pick:回到開始前、解到一半的修改也還原", git(repo, "rev-parse", "HEAD") == before and git(repo, "status", "--porcelain") == ""
+              and not (repo / ".git/CHERRY_PICK_HEAD").exists() and page.is_hidden("#merge-banner"), git(repo, "status", "--porcelain"))
+
+        # 6c) rebase 停在衝突 →「放棄 rebase」:分支回到 rebase 前
+        branch("web/new-ui").click()
+        menu_click("把 rb rebase 到 web/new-ui")
+        confirm_op()
+        page.wait_for_selector("#merge-banner:not([hidden])")
+        idle()
+        check("rebase 有衝突:提示列有「放棄 rebase」", page.locator("#merge-banner button", has_text="放棄 rebase").count() == 1, page.inner_text("#merge-banner"))
+        page.screenshot(path=str(SHOTS / "8b-abort-rebase.png"))
+        page.locator("#merge-banner button", has_text="放棄 rebase").click()
+        confirm_op()
+        check("放棄 rebase:rb 回到 rebase 前、工作目錄乾淨", git(repo, "rev-parse", "HEAD") == before and git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "rb"
+              and git(repo, "status", "--porcelain") == "" and not (repo / ".git/rebase-merge").exists() and page.is_hidden("#merge-banner"))
+
         # 7) stash:收起來(含新檔案)→ 左邊出現 → 點它看內容 → 套用並刪除
         wtext("README.md", "# stash me\n"); wtext("scratch.txt", "draft\n")
         refresh_ui()
