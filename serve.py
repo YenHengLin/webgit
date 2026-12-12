@@ -41,6 +41,8 @@ class SshError(Exception):
 def parse_target(target):
     """'user@host:/path'、'host:~/proj'、'ssh://user@host:2222/path' → (host, port, path)"""
     t = target.strip()
+    if t.startswith("local:"):  # 本機資料夾:不經 ssh,直接在本機執行(給 File System Access 模式的 Fetch / Pull / Push 用)
+        return "", None, t[6:].strip().replace("\\", "/") or "."
     m = re.match(r"^ssh://([^/:]+)(?::(\d+))?(/.*)?$", t)
     if m:
         return m.group(1), m.group(2), m.group(3) or "."
@@ -203,7 +205,7 @@ class Session:
         override = os.environ.get("WEBGIT_SSH_CMD", "")
         remote = "exec sh -c '%s' webgit %s" % (LOOP, quote_path(path))
         env = None
-        if override == "local":
+        if override == "local" or target.startswith("local:"):
             sh = shutil.which("sh") or r"C:\Program Files\Git\bin\sh.exe"
             cmd = [sh, "-c", LOOP, "webgit", path]
         elif override:
@@ -450,7 +452,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if not self.api_allowed():
                 return self.reply(403, {"error": "forbidden"})
             if self.path == "/api/ping":
-                return self.reply(200, {"ok": True, "ssh": bool(shutil.which("ssh")) or bool(os.environ.get("WEBGIT_SSH_CMD"))})
+                return self.reply(200, {"ok": True, "serve": True, "ssh": bool(shutil.which("ssh")) or bool(os.environ.get("WEBGIT_SSH_CMD"))})
             return self.reply(404, {"error": "not found"})
         super().do_GET()
 

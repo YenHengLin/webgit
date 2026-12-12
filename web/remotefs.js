@@ -46,6 +46,16 @@ export async function sshAvailable() {
   }
 }
 
+/** 這個頁面是不是由 serve.py 提供(本機資料夾模式的同步橋接只需要 serve.py 與本機 git) */
+export async function serveAvailable() {
+  try {
+    const r = await api('api/ping');
+    return r.ok && !!(await r.json()).serve;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 連線並回傳 {fs, name, root, keyInstalled?, warning?};失敗丟出帶說明的 Error(e.code 見 errorOf)。
  * opts.password:用密碼登入;opts.setupKey:登入後把這台電腦的公鑰加到主機,之後免密碼。

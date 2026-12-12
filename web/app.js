@@ -1,8 +1,9 @@
 import { loadCore } from './wasm.js';
 import { Repo, GitError, isValidBranchName, OP_NAME } from './git.js';
 import { fsaFs, rememberHandle, recentHandles, ensurePermission } from './fsa.js';
-import { sshAvailable, openSsh } from './remotefs.js';
+import { sshAvailable, serveAvailable, openSsh } from './remotefs.js';
 import { CliRepo } from './gitcli.js';
+import { openLocalSyncer } from './localsync.js';
 import { parseConflicts, applyChoices, resolveBlock, hasMarkers } from './conflict.js';
 
 const $ = (id) => document.getElementById(id);
@@ -129,7 +130,7 @@ async function openWithFs(fs, name) {
     // SSH 遠端:由遠端的 git 指令計算;本機資料夾:WASM 引擎直接讀 .git
     const repo = fs.cli ? await CliRepo.open(fs) : await Repo.open(fs, core, { autocrlf: st.autocrlf, extraIgnore: st.ignore });
     if (st.name || st.email) repo.author = { name: st.name || repo.identity().name, email: st.email || repo.identity().email };
-    Object.assign(S, { repo, fs, name, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined });
+    Object.assign(S, { repo, fs, name, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined });
     $('welcome').hidden = true;
     $('app').hidden = false;
     $('repo-info').hidden = false;
@@ -140,8 +141,38 @@ async function openWithFs(fs, name) {
     $('btn-switch-repo').title = fs.remote ? `遠端:${fs.remote}(點這裡開其他專案)` : '開啟其他專案';
     document.title = `${name} · WebGit`;
     applyLayout();
+    S.bridge = !fs.cli && !!S.serve; // 本機資料夾 + 有 serve.py:Fetch / Pull / Push 經 serve.py 的本機 git
+    if (S.bridge) await reconnectSyncer();
     await refresh();
   });
+}
+
+// ---- 本機資料夾的同步橋接
+const syncPathKey = () => `webgit.syncpath.${S.name}`;
+async function reconnectSyncer() {
+  let p = '';
+  try { p = localStorage.getItem(syncPathKey()) || ''; } catch { /* 無痕模式 */ }
+  if (!p) return;
+  try { S.syncRepo = await openLocalSyncer(p, await S.repo.head()); } catch { S.syncRepo = null; }
+}
+/** 同步用的 repo:SSH 模式就是 S.repo;本機資料夾第一次要先問路徑,取消回傳 null */
+async function syncer() {
+  if (S.fs.cli) return S.repo;
+  if (S.syncRepo) return S.syncRepo;
+  let err = '';
+  for (;;) {
+    const ans = await askOp({
+      title: '同步需要這個資料夾的路徑',
+      body: `${err ? err + '\n\n' : ''}瀏覽器看不到資料夾的實際位置,Fetch / Pull / Push 會由本機的 git 執行(沿用你電腦上的 SSH 金鑰 / 認證)。請填這個專案資料夾的完整路徑。`,
+      input: { label: '資料夾路徑', placeholder: 'D:\\webgit 或 /home/me/project' }, ok: '確定',
+    });
+    if (!ans) return null;
+    try {
+      S.syncRepo = await openLocalSyncer(ans.input, await S.repo.head());
+      try { localStorage.setItem(syncPathKey(), ans.input.trim()); } catch { /* 不能存就算了 */ }
+      return S.syncRepo;
+    } catch (e) { err = e.message; }
+  }
 }
 
 async function pickFolder() {
@@ -248,7 +279,7 @@ async function refresh() {
     S.status = await repo.status();
     S.op = await repo.opState();
     S.merge = S.op?.kind === 'merge' ? S.op : null;
-    S.sync = repo.syncInfo ? await repo.syncInfo().catch(() => null) : null; // 只有 SSH 遠端(CliRepo)有
+    S.sync = (repo.syncInfo ? repo : S.syncRepo) ? await (repo.syncInfo ? repo : S.syncRepo).syncInfo().catch(() => null) : null; // SSH 遠端(CliRepo),或本機資料夾已設定好同步路徑
     S.stashes = await repo.stashList();
     if (S.filter && S.filter !== 'all' && !S.refs.some((r) => r.name === S.filter)) S.filter = null; // 篩選的分支被刪了
     // 目前分支換了(在這裡切換,或在命令列切換):歷史跟著看新的目前分支
@@ -290,9 +321,9 @@ function renderHeader() {
 /** ahead / behind 標記與 Fetch / Pull / Push 按鈕 */
 function renderSync() {
   const sy = S.sync, b = $('sync-badge');
-  $('sync-group').hidden = !sy;
+  $('sync-group').hidden = !sy && !S.bridge;
   b.hidden = !sy;
-  if (!sy) return;
+  if (!sy) { $('btn-push').disabled = $('btn-pull').disabled = false; return; }
   let text, cls = '', tip;
   if (sy.detached) { text = '無分支'; tip = '目前不在任何分支上,不能 Pull / Push'; }
   else if (!sy.upstream) { text = '未推送'; cls = 'warn'; tip = '這個分支還沒有對應的遠端分支(upstream);按 Push 會建立'; }
@@ -1270,7 +1301,9 @@ async function doRebase(r) {
 }
 
 async function doFetch() {
-  await busy('Fetch 中…', () => S.repo.fetch());
+  const sr = await syncer();
+  if (!sr) return;
+  await busy('Fetch 中…', () => sr.fetch());
   S.view = S.view?.kind === 'wip' ? S.view : null;
   await refresh();
   const sy = S.sync;
@@ -1279,6 +1312,9 @@ async function doFetch() {
 }
 
 async function doPull() {
+  const sr = await syncer();
+  if (!sr) return;
+  await refresh();
   const sy = S.sync;
   let mode = 'ff-only';
   if (sy?.ahead && sy?.behind) {
@@ -1290,19 +1326,22 @@ async function doPull() {
     if (!ans) return;
     mode = ans.check ? 'rebase' : 'merge';
   }
-  await runOp('Pull 中…', () => S.repo.pull({ mode }), (x) =>
+  await runOp('Pull 中…', () => sr.pull({ mode }), (x) =>
     x.type === 'up-to-date' ? '已經是最新的,沒有新的 commit。'
       : x.type === 'ff' ? `Pull 完成:已快轉到 ${S.sync?.upstream || '遠端'} 最新。`
         : x.type === 'done' ? `Pull(rebase)完成:重新套用了 ${x.count} 個 commit,記得再 Push。` : `Pull 完成:已合併遠端更新(${x.oid.slice(0, 7)}),記得再 Push。`);
 }
 
 async function doPush() {
+  const sr = await syncer();
+  if (!sr) return;
+  if (sr === S.syncRepo && !S.sync) await refresh();
   const sy = S.sync;
   if (sy && !sy.upstream && sy.remotes?.length > 1) {
     const ans = await askOp({ title: `Push ${branchLabel()}`, body: `這個分支還沒有 upstream,會推到 ${sy.remotes.includes('origin') ? 'origin' : sy.remotes[0]} 並建立對應的遠端分支。`, ok: 'Push' });
     if (!ans) return;
   }
-  const r = await busy('Push 中…', () => S.repo.push());
+  const r = await busy('Push 中…', () => sr.push());
   if (r) toast(r.type === 'up-to-date' ? '沒有需要推送的 commit。' : `Push 完成:${r.ahead ? `${r.ahead} 個 commit 已推到 ` : '已推到 '}${r.upstream}${r.created ? '(新建立 upstream)' : ''}`, r.type === 'up-to-date' ? '' : 'ok');
   await refresh();
   S.opSeq = (S.opSeq || 0) + 1;
@@ -1667,6 +1706,7 @@ hydrateIcons();
   if (!('showDirectoryPicker' in window)) { $('unsupported').hidden = false; $('btn-open').disabled = true; }
   // 用 serve.py 啟動才有 SSH;用其他靜態伺服器開時顯示說明
   const ssh = await sshAvailable();
+  S.serve = await serveAvailable();
   $('ssh-off').hidden = ssh;
   $('ssh-target').disabled = $('btn-ssh').disabled = !ssh;
   try {

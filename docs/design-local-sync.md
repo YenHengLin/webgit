@@ -1,6 +1,6 @@
 # 設計:本機資料夾模式的 fetch / pull / push
 
-狀態:**設計稿,尚未實作**。(SSH 遠端模式已完成,見 [3. 常用操作](03-常用操作.md)。)
+狀態:**方案 A 的第二種做法(File System Access 模式只把同步動作轉給 serve.py)已實作**(`web/localsync.js`、serve.py 的 `local:` 目標);方案 B 尚未評估。(SSH 遠端模式已完成,見 [3. 常用操作](03-常用操作.md)。)
 
 ## 問題
 
