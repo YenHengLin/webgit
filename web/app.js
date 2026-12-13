@@ -1,5 +1,5 @@
 import { loadCore } from './wasm.js';
-import { Repo, GitError, isValidBranchName, OP_NAME } from './git.js';
+import { Repo, GitError, isValidBranchName, OP_NAME, commitMatcher } from './git.js';
 import { fsaFs, rememberHandle, recentHandles, ensurePermission } from './fsa.js';
 import { sshAvailable, serveAvailable, openSsh } from './remotefs.js';
 import { CliRepo } from './gitcli.js';
@@ -127,6 +127,8 @@ function applyTheme() {
 async function openWithFs(fs, name, recent = null) {
   return busy('讀取專案…', async () => {
     S.repo?.close();
+    cancelSearch();
+    $('log-filter').value = '';
     const st = settings();
     // SSH 遠端:由遠端的 git 指令計算;本機資料夾:WASM 引擎直接讀 .git
     const repo = fs.cli ? await CliRepo.open(fs) : await Repo.open(fs, core, { autocrlf: st.autocrlf, extraIgnore: st.ignore });
@@ -381,6 +383,7 @@ function renderOpBanner() {
 // ---------- 左上:分支。點一下 = 中間只看這個分支的 commit;點兩下 = 切換過去
 function setFilter(name) {
   S.filter = name; S.logLimit = 400;
+  cancelSearch(); // 換了範圍:回到篩選已載入的 commit(搜尋字還在,可以再按 Enter)
   renderRefs();
   renderLog();
 }
@@ -1020,32 +1023,60 @@ function graphSvg(row, width, isHead) {
   return svg;
 }
 
+/** 左邊選的分支決定歷史的範圍:{starts, showWip, label} */
+function logRange() {
+  const f = S.filter;
+  if (f === 'all') return { starts: [S.head.oid, ...S.refs.filter((r) => r.type !== 'tag').map((r) => r.oid)], showWip: true, label: '所有分支' };
+  if (!f || f === curRef()) return { starts: [S.head.oid], showWip: true, label: branchLabel() };
+  const r = S.refs.find((x) => x.name === f);
+  return { starts: [r?.oid], showWip: false, label: r?.short || f };
+}
+
+/** commit → 分支、標籤的小標 */
+function refLabels() {
+  const labels = new Map();
+  const addLabel = (oid, el) => { if (!labels.has(oid)) labels.set(oid, []); labels.get(oid).push(el); };
+  if (S.head.detached && S.head.oid) addLabel(S.head.oid, h('span', { class: 'label head', title: '目前位置(不在分支上)' }, 'HEAD'));
+  for (const r of S.refs) {
+    const isCur = r.type === 'branch' && !S.head.detached && r.short === S.head.branch;
+    const cls = isCur ? 'current' : r.type;
+    addLabel(r.oid, h('span', { class: `label ${cls}`, title: isCur ? '目前分支' : r.type === 'remote' ? '遠端分支' : r.type === 'tag' ? '標籤' : '分支' },
+      r.type === 'tag' && icon('tag'), r.type === 'remote' && icon('cloud'), r.short));
+  }
+  return labels;
+}
+
+/** 歷史的一列;lead 是左邊的線圖(或篩選時的空白) */
+function commitRow(c, labels, lead) {
+  const isSel = S.view?.kind === 'commit' && S.view.oid === c.oid;
+  const row = h('div', { class: ['row', c.oid === S.head.oid && 'head-row', isSel && 'sel'].filter(Boolean).join(' '), role: 'listitem', 'data-oid': c.oid },
+    lead,
+    h('span', { class: 'msg' }, labels.get(c.oid) || [], c.oid === S.head.oid && h('span', { class: 'label here', title: '工作目錄目前在這個 commit 上，新的 commit 會接在它後面' }, '目前位置'), c.message.split('\n')[0]),
+    h('span', { class: 'meta author' }, c.author.name),
+    h('span', { class: 'meta mono' }, c.oid.slice(0, 7)),
+    h('span', { class: 'meta', title: new Date(c.committer.time * 1000).toLocaleString() }, relTime(c.committer.time)));
+  row.title = `${c.message.split('\n')[0]}\n點一下：展開說明；右鍵：cherry-pick、revert 等操作`;
+  row.addEventListener('contextmenu', (e) => { e.preventDefault(); commitMenu(c, { x: e.clientX, y: e.clientY }); });
+  return clickable(row, () => selectCommit(c.oid));
+}
+
 async function renderLog() {
+  if (S.search) { renderSearch(); return; }
+  $('search-status').hidden = true;
   await busy('讀取歷史…', async () => {
     const repo = S.repo;
-    // 依左邊選的分支決定要看哪些 commit
-    const f = S.filter;
-    let starts, showWip, label;
-    if (f === 'all') { starts = [S.head.oid, ...S.refs.filter((r) => r.type !== 'tag').map((r) => r.oid)]; showWip = true; label = '所有分支'; }
-    else if (!f || f === curRef()) { starts = [S.head.oid]; showWip = true; label = branchLabel(); }
-    else { const r = S.refs.find((x) => x.name === f); starts = [r?.oid]; showWip = false; label = r?.short || f; }
+    const { starts, showWip, label } = logRange();
     $('wip-row').hidden = !showWip;
     const n = S.status ? wipCount() : 0;
     $('chg-count').textContent = n || '';
     $('wip-row').classList.toggle('dirty', n > 0);
     $('wip-base').textContent = n ? '' : '沒有修改';
-    $('log-filter').placeholder = `搜尋 ${label || ''} 的 commit`;
+    $('log-filter').placeholder = `搜尋 ${label || ''} 的 commit(Enter 搜尋整個歷史)`;
     const commits = await repo.log(starts.filter(Boolean), S.logLimit);
-    const labels = new Map();
-    const addLabel = (oid, el) => { if (!labels.has(oid)) labels.set(oid, []); labels.get(oid).push(el); };
-    if (S.head.detached && S.head.oid) addLabel(S.head.oid, h('span', { class: 'label head', title: '目前位置(不在分支上)' }, 'HEAD'));
-    for (const r of S.refs) {
-      const isCur = r.type === 'branch' && !S.head.detached && r.short === S.head.branch;
-      const cls = isCur ? 'current' : r.type;
-      addLabel(r.oid, h('span', { class: `label ${cls}`, title: isCur ? '目前分支' : r.type === 'remote' ? '遠端分支' : r.type === 'tag' ? '標籤' : '分支' },
-        r.type === 'tag' && icon('tag'), r.type === 'remote' && icon('cloud'), r.short));
-    }
-    const q = $('log-filter').value.trim().toLowerCase();
+    if (S.search) return; // 讀取時按了 Enter
+    const labels = refLabels();
+    const q = $('log-filter').value.trim();
+    const match = commitMatcher(q);
     const rows = layoutGraph(commits);
     const lanes = Math.min(12, Math.max(1, ...rows.map((r) => Math.max(r.before.length, r.after.length, r.col + 1))));
     const width = lanes * LANE_W + 6;
@@ -1054,29 +1085,132 @@ async function renderLog() {
     S.commitByOid = new Map(commits.map((c) => [c.oid, c]));
     let shown = 0;
     commits.forEach((c, i) => {
-      const text = `${c.message} ${c.author.name} ${c.oid}`.toLowerCase();
-      if (q && !text.includes(q)) return;
+      if (match && !match(c)) return;
       shown++;
-      const isSel = S.view?.kind === 'commit' && S.view.oid === c.oid;
-      const row = h('div', { class: ['row', c.oid === S.head.oid && 'head-row', isSel && 'sel'].filter(Boolean).join(' '), role: 'listitem', 'data-oid': c.oid, title: c.message.split('\n')[0] },
-        q ? h('span', { style: `width:${width}px;flex:none` }) : graphSvg(rows[i], width, c.oid === S.head.oid),
-        h('span', { class: 'msg' }, labels.get(c.oid) || [], c.oid === S.head.oid && h('span', { class: 'label here', title: '工作目錄目前在這個 commit 上，新的 commit 會接在它後面' }, '目前位置'), c.message.split('\n')[0]),
-        h('span', { class: 'meta author' }, c.author.name),
-        h('span', { class: 'meta mono' }, c.oid.slice(0, 7)),
-        h('span', { class: 'meta', title: new Date(c.committer.time * 1000).toLocaleString() }, relTime(c.committer.time)));
-      row.title = `${c.message.split('\n')[0]}\n點一下：展開說明；右鍵：cherry-pick、revert 等操作`;
-      row.addEventListener('contextmenu', (e) => { e.preventDefault(); commitMenu(c, { x: e.clientX, y: e.clientY }); });
-      frag.append(clickable(row, () => selectCommit(c.oid)));
+      frag.append(commitRow(c, labels, q ? h('span', { style: `width:${width}px;flex:none` }) : graphSvg(rows[i], width, c.oid === S.head.oid)));
     });
     $('log').replaceChildren(frag);
     placeDetail();
-    if (q && !shown) $('log').append(h('div', { class: 'log-more' }, `找不到符合「${q}」的 commit。`));
-    if (commits.length >= S.logLimit) {
-      const more = h('button', { class: 'small-btn log-more-btn', type: 'button' }, `載入更多(目前 ${commits.length} 筆)`);
-      more.addEventListener('click', () => { S.logLimit += 400; renderLog(); });
-      $('log').append(h('div', { class: 'log-more' }, more));
+    const more = commits.length >= S.logLimit;
+    if (q) {
+      // 打字時只篩選已載入的;更早的 commit 要按「搜尋整個歷史」(或 Enter)
+      const tail = h('div', { class: 'log-more' }, !shown && h('div', {}, `已載入的 ${commits.length} 筆裡找不到「${q}」。`));
+      if (more) {
+        const btn = h('button', { class: 'small-btn search-all-btn', type: 'button', title: `從 ${label} 一路找到最早的 commit(Enter)` }, icon('search'), '搜尋整個歷史');
+        btn.addEventListener('click', startSearch);
+        tail.append(h('div', { class: 'search-all' }, h('span', {}, `只篩選了已載入的 ${commits.length} 筆。`), btn));
+      } else if (shown) tail.append(h('div', {}, `已涵蓋 ${label} 的全部 ${commits.length} 個 commit。`));
+      $('log').append(tail);
+    } else if (more) {
+      const btn = h('button', { class: 'small-btn log-more-btn', type: 'button' }, `載入更多(目前 ${commits.length} 筆)`);
+      btn.addEventListener('click', () => { S.logLimit += 400; renderLog(); });
+      $('log').append(h('div', { class: 'log-more' }, btn));
     }
   });
+}
+
+// ---------- 搜尋整個歷史:從左邊選的範圍一路找到最早的 commit,結果用平鋪清單(一次 400 筆)
+const fmtN = (n) => n.toLocaleString('en-US');
+
+function startSearch() {
+  const q = $('log-filter').value.trim();
+  if (!q || !S.repo) return;
+  cancelSearch();
+  const { starts, label } = logRange();
+  S.search = { q, label, starts: starts.filter(Boolean), results: [], partial: [], cursor: null, done: false, scanned: 0, running: false, stopped: false, error: '' };
+  continueSearch();
+}
+
+function cancelSearch() {
+  S.search?.ctrl?.abort();
+  S.search = null;
+}
+
+/** 清除搜尋:清空搜尋框,回到分支線 */
+function clearSearch() {
+  cancelSearch();
+  $('log-filter').value = '';
+  renderLog();
+}
+
+async function continueSearch() {
+  const s = S.search;
+  if (!s || s.running) return;
+  Object.assign(s, { running: true, stopped: false, error: '', partial: [], ctrl: new AbortController() });
+  renderSearch();
+  let lastN = 0, lastT = Date.now();
+  try {
+    const r = await S.repo.searchLog(s.starts, s.q, {
+      limit: 400, cursor: s.cursor, signal: s.ctrl.signal,
+      onProgress: (p) => {
+        if (S.search !== s) return;
+        s.scanned = p.scanned;
+        s.partial = p.commits;
+        // 找到新的就把列加上去(最多每 300ms 重畫一次),否則只更新進度文字
+        if (p.commits.length !== lastN && Date.now() - lastT > 300) { lastN = p.commits.length; lastT = Date.now(); renderSearch(); } else searchStatus();
+      },
+    });
+    if (S.search !== s) return;
+    s.results.push(...r.commits);
+    Object.assign(s, { cursor: r.cursor, done: r.done, stopped: r.aborted, scanned: r.scanned ?? s.scanned });
+  } catch (e) {
+    if (S.search === s) s.error = e.message;
+  } finally {
+    if (S.search === s) {
+      s.running = false;
+      s.partial = [];
+      renderSearch();
+    }
+  }
+}
+
+/** 搜尋框下面的進度列:看過幾個、找到幾筆,停止 / 繼續 / 清除 */
+function searchStatus() {
+  const s = S.search;
+  const el = $('search-status');
+  if (!s) { el.hidden = true; return; }
+  el.hidden = false;
+  const found = s.results.length + s.partial.length;
+  const remote = !!S.fs?.cli;
+  let text;
+  if (s.error) text = `搜尋失敗：${s.error}`;
+  else if (s.running) text = remote ? `在遠端搜尋「${s.q}」…` : `搜尋中… 已看過 ${fmtN(s.scanned)} 個 commit，找到 ${fmtN(found)} 筆`;
+  else if (s.stopped) text = remote ? `已停止，找到 ${fmtN(found)} 筆` : `已停止：看過 ${fmtN(s.scanned)} 個 commit，找到 ${fmtN(found)} 筆`;
+  else if (s.done) text = `搜尋完成：看過 ${s.label} 的全部 ${fmtN(s.scanned || 0)} 個 commit，找到 ${fmtN(found)} 筆`;
+  else text = remote ? `已列出前 ${fmtN(found)} 筆` : `已看過 ${fmtN(s.scanned)} 個 commit，先列出 ${fmtN(found)} 筆`;
+  const btn = (label, fn, cls = '') => {
+    const b = h('button', { class: `small-btn ${cls}`.trim(), type: 'button' }, label);
+    b.addEventListener('click', fn);
+    return b;
+  };
+  el.replaceChildren(...[
+    s.running && h('span', { class: 'spinner', 'aria-hidden': 'true' }),
+    h('span', { class: 'search-text', role: 'status' }, text),
+    s.running && btn('停止', () => s.ctrl?.abort(), 'search-stop'),
+    !s.running && (s.stopped || s.error) && btn('繼續搜尋', continueSearch, 'search-resume'),
+    !s.running && btn('清除搜尋', clearSearch, 'search-clear'),
+  ].filter(Boolean)); // replaceChildren 會把 false 變成文字
+}
+
+function renderSearch() {
+  const s = S.search;
+  $('wip-row').hidden = true;
+  searchStatus();
+  const list = [...s.results, ...s.partial];
+  const labels = refLabels();
+  S.commitByOid = new Map(list.map((c) => [c.oid, c]));
+  S.graph = new Map(list.map((c) => [c.oid, { row: null, width: 0, flat: true }]));
+  const frag = document.createDocumentFragment();
+  for (const c of list) frag.append(commitRow(c, labels, null));
+  $('log').replaceChildren(frag);
+  placeDetail();
+  if (s.running || s.error) return;
+  if (!list.length && (s.done || s.stopped)) $('log').append(h('div', { class: 'log-more' }, s.done ? `${s.label} 的整個歷史裡都找不到「${s.q}」。` : `目前還沒找到「${s.q}」。`));
+  if (!s.done && !s.stopped) {
+    const btn = h('button', { class: 'small-btn log-more-btn search-more-btn', type: 'button' }, `載入更多結果(目前 ${fmtN(list.length)} 筆)`);
+    btn.addEventListener('click', continueSearch);
+    $('log').append(h('div', { class: 'log-more' }, btn));
+  }
 }
 
 function relTime(t) {
@@ -1559,7 +1693,16 @@ $('files').addEventListener('keydown', (e) => {
   selectFile(next.dataset.area, next.dataset.path);
 });
 let filterTimer;
-$('log-filter').oninput = () => { clearTimeout(filterTimer); filterTimer = setTimeout(renderLog, 250); };
+$('log-filter').oninput = () => {
+  clearTimeout(filterTimer);
+  const v = $('log-filter').value.trim();
+  if (S.search && v !== S.search.q) cancelSearch(); // 改了搜尋字:回到篩選已載入的 commit
+  if (!v) renderLog(); else filterTimer = setTimeout(renderLog, 250);
+};
+$('log-filter').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); clearTimeout(filterTimer); startSearch(); }
+  else if (e.key === 'Escape' && $('log-filter').value) { e.preventDefault(); e.stopPropagation(); clearSearch(); }
+});
 clickable($('wip-row'), selectWip);
 // ------------------------------------------------------------ 版面:拖曳調整欄寬、收起歷史、摺疊分支、diff 放大
 const LAYOUT_KEY = 'webgit.layout';

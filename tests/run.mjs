@@ -9,6 +9,7 @@ import { loadCore } from '../web/wasm.js';
 import { Repo } from '../web/git.js';
 import { nodeFs } from './nodefs.mjs';
 import { parseConflicts, applyChoices, conflictCount, hasMarkers } from '../web/conflict.js';
+import { searchFixture, searchQueries, expectedSearch, searchAll } from './search_fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const core = await loadCore(await fs.readFile(path.join(here, '../web/webgit_core.wasm')));
@@ -734,6 +735,46 @@ ${git(d2, 'log', '-1', '--format=%B')}`);
   }
 }
 
+/** 搜尋整個歷史:fast-import 建 5,000 個 commit,每個搜尋字串都和 git log -i -F --grep / --author 逐筆比對 */
+async function searchCases() {
+  console.log('\n== 搜尋整個歷史(5,000 個 commit)');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webgit-search-'));
+  git(dir, 'init', '-q', '-b', 'main');
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: dir, input: searchFixture(5000) });
+  const repo = await Repo.open(nodeFs(dir), core);
+  const head = await repo.head();
+  const all = [head.oid, ...(await repo.listRefs()).map((r) => r.oid)];
+  const total = +git(dir, 'rev-list', '--count', '--all');
+  const run = (args) => git(dir, ...args);
+  check(`fixture 有 5,000 個以上的 commit(${total})`, total >= 5000);
+  let fixPages;
+  for (const q of searchQueries(git(dir, 'rev-list', '--all').split('\n'))) {
+    const want = expectedSearch(run, q, ['--all']);
+    const got = await searchAll(repo, all, q);
+    if (q === 'fix') fixPages = got.pages;
+    check(`搜尋「${q}」:和 git 逐筆相同(${want.length} 筆)`, eq(got.oids, want),
+      `\n    webgit ${got.oids.length} 筆,git ${want.length} 筆;第一個不同:${got.oids.findIndex((x, i) => x !== want[i])}`);
+    check(`搜尋「${q}」:搜完時看過全部 ${total} 個 commit`, got.scanned === total, String(got.scanned));
+  }
+  check('結果一次 400 筆,可以再載入', fixPages.length > 2 && fixPages.slice(0, -1).every((n) => n === 400), JSON.stringify(fixPages));
+  // 只搜某條分支(左邊選的範圍)
+  const topic = git(dir, 'rev-parse', 'topic-4');
+  const want = expectedSearch(run, 'fix', ['topic-4']);
+  check('只搜選的分支:和 git log topic-4 相同', eq((await searchAll(repo, [topic], 'fix')).oids, want), String(want.length));
+  check('3 碼的十六進位不當成 hash(和 git 最短 4 碼一樣)', eq((await searchAll(repo, all, head.oid.slice(0, 3))).oids, expectedSearch(run, head.oid.slice(0, 3), ['--all'])));
+  check('空白的搜尋字串:沒有結果', (await repo.searchLog(all, '   ')).commits.length === 0);
+  // 進度與停止:中途停下、之後可以從停下的地方繼續
+  const ctrl = new AbortController();
+  const seen = [];
+  const r1 = await repo.searchLog(all, 'nothing-matches-this', { signal: ctrl.signal, onProgress: (p) => { seen.push(p.scanned); if (p.scanned >= 1000) ctrl.abort(); } });
+  check('搜尋時回報看過幾個 commit', seen.length >= 2 && seen.every((x, i) => !i || x > seen[i - 1]), JSON.stringify(seen.slice(0, 5)));
+  check('按停止:中途停下', r1.aborted && !r1.done && r1.scanned >= 1000 && r1.scanned < total, JSON.stringify({ aborted: r1.aborted, done: r1.done, scanned: r1.scanned }));
+  const r2 = await repo.searchLog(all, 'nothing-matches-this', { cursor: r1.cursor });
+  check('停下後可以接著搜到底', r2.done && r2.scanned === total && r2.commits.length === 0, JSON.stringify({ done: r2.done, scanned: r2.scanned }));
+  repo.close();
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
 await scenario(false);
 await scenario(true);
 await edgeCases();
@@ -741,6 +782,7 @@ await attributesCases();
 await conflictCases();
 await mergeFileFuzz();
 await opsCases();
+await searchCases();
 for (const extra of process.argv.slice(2)) {
   console.log(`\n== 既有 repo(唯讀): ${extra}`);
   await readOnlyChecks(extra, path.basename(extra), { full: false });

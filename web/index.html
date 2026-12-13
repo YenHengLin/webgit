@@ -104,8 +104,9 @@
     <!-- 中欄:commit 列表,最上面是「未提交的變更」 -->
     <section class="center" aria-label="commit">
       <div class="history-tools">
-        <label class="search"><i data-icon="search"></i><input id="log-filter" placeholder="搜尋 commit" aria-label="搜尋 commit"></label>
+        <label class="search"><i data-icon="search"></i><input id="log-filter" type="search" enterkeyhint="search" placeholder="搜尋 commit" aria-label="搜尋 commit(打字篩選已載入的,Enter 搜尋整個歷史)"></label>
       </div>
+      <div id="search-status" class="search-status" aria-live="polite" hidden></div>
       <div id="timeline" class="timeline">
         <div id="wip-row" class="row wip-row" role="button" title="看還沒 commit 的修改，並在左邊 commit">
           <svg class="wip-node" width="22" height="30" aria-hidden="true"><circle cx="10" cy="15" r="5.5"/><path d="M10 21 V30"/></svg>

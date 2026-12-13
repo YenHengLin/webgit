@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { CliRepo } from '../web/gitcli.js';
 import { startServe } from './remote_helper.mjs';
+import { searchFixture, searchQueries, expectedSearch, searchAll } from './search_fixture.mjs';
 
 // Windows 用 WSL;Linux / macOS 直接用本機的 sh(serve.py 的 WEBGIT_SSH_CMD=local)
 const native = process.platform !== 'win32' && !process.env.WEBGIT_WSL;
@@ -261,6 +262,37 @@ try {
   check('第一個 commit', G('log --format=%s') === '第一個' && eq(porcelain(), []));
   check('log 空起點', eq(await repo.log([], 10), []));
   check('fsck', (() => { try { G('fsck --strict'); return true; } catch { return false; } })());
+
+  // ---------------------------------------------------------------- 搜尋整個歷史
+  console.log('== 搜尋整個歷史(5,000 個 commit,遠端 git log 搜尋)');
+  dir = `${root}/search`;
+  sh(`git init -q -b main '${dir}'`);
+  execFileSync(native ? 'sh' : 'wsl', native ? ['-c', `cd '${dir}' && git fast-import --quiet`] : ['-d', distro, '-e', 'sh', '-c', `cd '${dir}' && git fast-import --quiet`],
+    { input: searchFixture(5000), env: { ...process.env, WSLENV: '' } });
+  repo = await open(dir);
+  head = await repo.head();
+  const all = [head.oid, ...(await repo.listRefs()).map((x) => x.oid)];
+  const total = +G('rev-list --count --all');
+  const shq = (a) => `'${a.replace(/'/g, `'\\''`)}'`;
+  const run = (args) => sh(`cd '${dir}' && git ${args.map(shq).join(' ')}`);
+  let fixPages;
+  for (const q of searchQueries(G('rev-list --all').split('\n'))) {
+    const want = expectedSearch(run, q, ['--all']);
+    const got = await searchAll(repo, all, q);
+    if (q === 'fix') fixPages = got.pages;
+    check(`遠端搜尋「${q}」:和 git 逐筆相同(${want.length} 筆)`, eq(got.oids, want),
+      `\n    webgit ${got.oids.length} 筆,git ${want.length} 筆;第一個不同:${got.oids.findIndex((x, i) => x !== want[i])}`);
+    check(`遠端搜尋「${q}」:回報 commit 總數 ${total}`, got.scanned === total, String(got.scanned));
+  }
+  check('遠端結果一次 400 筆,可以再載入', fixPages.length > 2 && fixPages.slice(0, -1).every((n) => n === 400), JSON.stringify(fixPages));
+  const topic = G('rev-parse topic-4');
+  check('遠端只搜選的分支:和 git log topic-4 相同', eq((await searchAll(repo, [topic], 'fix')).oids, expectedSearch(run, 'fix', ['topic-4'])));
+  check('遠端:以 - 開頭的搜尋字串不會被當成選項', eq((await searchAll(repo, all, '--all')).oids, []));
+  const ctrl = new AbortController();
+  const p = repo.searchLog(all, 'fix', { signal: ctrl.signal });
+  ctrl.abort();
+  const ra = await p;
+  check('遠端:按停止後回傳「已停止」', ra.aborted && !ra.done && ra.commits.length === 0, JSON.stringify({ aborted: ra.aborted, done: ra.done }));
 } finally {
   serve.stop();
   sh(`rm -rf '${root}'`);

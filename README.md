@@ -11,7 +11,7 @@ the Git engine is written in Rust and compiled to WebAssembly, so everything run
 
 - **Status & diff** — staged / unstaged / untracked, side-by-side or unified diff, stage / unstage / discard
 - **Commit**, **branches** (switch, create, delete), **merge**, **rebase**, **cherry-pick**, **revert**, **stash**
-- **History graph** with search by message / author / hash
+- **History graph**; search the whole history by message / author name or email / hash prefix (stoppable, results match `git log -i -F --grep` / `--author`)
 - **Conflict resolution** — pick ours / theirs per hunk, then continue / skip / abort
 - **SSH remote repos** — run `python serve.py` (or `start.cmd`) and open `user@host:/path`;
   the remote only needs `git`. Key or password login (enter the password once and WebGit installs your key)
@@ -46,7 +46,7 @@ SSH mode needs `serve.py`.
 - **變更**:已暫存 / 未暫存 / 未追蹤三欄,點檔案看 diff,一鍵暫存、取消暫存、捨棄修改
 - **Commit**(Ctrl+Enter),作者可在設定裡指定
 - **分支**:點一下分支就跳出選單 → 切換、**合併**、**rebase**、開分支、刪除
-- **歷史**:含分支線圖、搜尋訊息 / 作者 / hash;點 commit 往下展開完整說明,可 **cherry-pick**、**revert**、開分支、checkout
+- **歷史**:含分支線圖;搜尋框打字篩選已載入的 commit,按 Enter **搜尋整個歷史**(訊息 / 作者名字與 email / hash 開頭,可停止,結果和 `git log -i -F --grep` / `--author` 相同;20,000 個 commit 瀏覽器約 0.2 秒搜完);點 commit 往下展開完整說明,可 **cherry-pick**、**revert**、開分支、checkout
 - **Stash**:把修改先收起來(可含新檔案),之後套用 / 套用並刪除
 - **解衝突**:合併、rebase、cherry-pick 遇到衝突時逐處選擇要哪一邊,可繼續 / 略過 / 放棄
 
@@ -95,6 +95,7 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
        ui_test.py  Playwright 瀏覽器測試:實際點 UI 操作 repo,再用 git CLI 驗證
        ui_ssh_test.py   Playwright:從開始畫面輸入 SSH 位址連線、commit
        ssh_password_test.py 真的 ssh 到 WSL 的 sshd:密碼登入、自動設定金鑰、只收金鑰的主機
+       search_fixture.mjs / ui_search_test.mjs / bench_search.mjs  搜尋整個歷史:fast-import 建大量 commit,和 git log 比對、計時
 ```
 
 重新編譯 WASM:`sh build.sh`(需 `rustup target add wasm32-unknown-unknown`)
@@ -116,7 +117,8 @@ node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
 | `remote_git.mjs` / `remote_sync.mjs` | SSH 遠端模式;fetch / pull / push |
 | `local_sync.mjs` | 本機資料夾模式的 fetch / pull / push(路徑含空白、中文、單引號) |
 | `run_timeout.py` | serve.py 指令逾時後能重連 |
-| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs` | Playwright 實際點畫面(`ui_recent_test`:同名資料夾的「最近開過」) |
+| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs`、`ui_search_test.mjs` | Playwright 實際點畫面(`ui_recent_test`:同名資料夾的「最近開過」;`ui_search_test`:20,000 個 commit 的搜尋整個歷史、停止、清空) |
+| `bench_search.mjs [N] [--remote]` | 不在 npm test 裡:量搜尋整個歷史的時間(預設 20,000 個 commit) |
 | `ssh_password_test.py` | 真的 ssh 到 WSL 的 sshd(需要 openssh-server,會建立測試帳號 wgtest) |
 
 ## 限制(誠實說明)

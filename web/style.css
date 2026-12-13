@@ -225,6 +225,15 @@ body.resizing iframe, body.resizing .detail, body.resizing .center { pointer-eve
 .label.remote { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, transparent); }
 .label.tag { color: var(--mod); border-color: color-mix(in srgb, var(--mod) 45%, transparent); }
 .log-more { padding: 10px 8px; color: var(--faint); font-size: 12px; }
+.log-more > div + div { margin-top: 6px; }
+.search-all { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.search-all-btn { display: inline-flex; align-items: center; gap: 6px; }
+.search-all-btn i[data-icon] { width: 13px; height: 13px; }
+/* 搜尋整個歷史:進度、停止、清除 */
+.search-status { display: flex; align-items: center; gap: 10px; flex: none; padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--accent-soft); font-size: 12px; color: var(--fg); }
+.search-status .search-text { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.search-status .small-btn { flex: none; }
+.row > .msg:first-child { padding-left: 10px; }
 
 /* detail */
 .detail { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: auto; background: var(--bg); }

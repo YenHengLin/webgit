@@ -178,6 +178,63 @@ export class CliRepo {
     return out;
   }
 
+  /**
+   * 搜尋整個歷史(介面同 git.js 的 searchLog):在遠端用 git log 搜,只傳回符合的 commit。
+   * git log 的 --grep 和 --author 同時用是「且」,所以分兩次(訊息、作者)再依 --date-order 合併;
+   * 4 碼以上十六進位另外用 rev-parse --disambiguate 找 hash 開頭、確認在範圍內。
+   * 遠端沒有進度可回報;signal 中止時直接回傳 aborted(遠端指令會自己跑完,結果丟掉)。
+   */
+  async searchLog(starts, query, { limit = 400, cursor = null, signal = null } = {}) {
+    const q = (query || '').trim();
+    const s = [...new Set(starts.filter(Boolean))];
+    const shown = cursor?.shown || 0;
+    const empty = { commits: [], cursor: { shown }, done: true, scanned: 0, aborted: false };
+    if (!q || !s.length) return empty;
+    const want = shown + limit;
+    const base = ['log', '--date-order', '-z', '--date=raw', FMT, `--max-count=${want}`, '-i', '-F'];
+    const parse = (r) => r.text().split('\0').filter(Boolean).map(parseCommit);
+    const hashes = async () => {
+      const h = q.toLowerCase();
+      if (!/^[0-9a-f]{4,40}$/.test(h)) return [];
+      const r = await this.git(['rev-parse', `--disambiguate=${h}`], { check: false });
+      const cands = r.text().split('\n').filter(isOid);
+      if (!cands.length) return [];
+      // 同樣開頭的也可能是 tree / blob / tag,只留 commit
+      const types = await this.git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: cands.join('\n') + '\n' });
+      const out = [];
+      for (const oid of types.text().split('\n').filter((l) => l.endsWith(' commit')).map((l) => l.split(' ')[0])) {
+        // 是 commit 而且在範圍內:從它出發、扣掉 starts 能到的,一個都不剩
+        const n = await this.git(['rev-list', '--count', oid, '--not', ...s, '--'], { check: false });
+        if (!n.code && n.text().trim() === '0') out.push(await this.readCommit(oid));
+      }
+      return out;
+    };
+    const [byMsg, byAuthor, byHash, count] = await Promise.all([
+      this.git([...base, `--grep=${q}`, ...s, '--'], { what: '搜尋' }).then(parse),
+      this.git([...base, `--author=${q}`, ...s, '--'], { what: '搜尋' }).then(parse),
+      hashes(),
+      cursor?.total ?? this.git(['rev-list', '--count', ...s, '--']).then((r) => +r.text().trim()),
+    ]);
+    if (signal?.aborted) return { ...empty, cursor: cursor || { shown }, done: false, aborted: true };
+    // 依時間合併三個(各自已是新到舊的)清單,同一秒的保留各自的順序
+    const lists = [byMsg, byAuthor, byHash], at = [0, 0, 0], seen = new Set(), merged = [];
+    for (;;) {
+      let best = -1;
+      for (let k = 0; k < 3; k++) {
+        while (at[k] < lists[k].length && seen.has(lists[k][at[k]].oid)) at[k]++;
+        if (at[k] < lists[k].length && (best < 0 || lists[k][at[k]].committer.time > lists[best][at[best]].committer.time)) best = k;
+      }
+      if (best < 0) break;
+      const c = lists[best][at[best]++];
+      seen.add(c.oid);
+      merged.push(c);
+    }
+    for (const c of merged) this.commits.set(c.oid, c);
+    const commits = merged.slice(shown, want);
+    const done = byMsg.length < want && byAuthor.length < want && merged.length <= want;
+    return { commits, cursor: { shown: shown + commits.length, total: count }, done, scanned: done ? count : null, aborted: false };
+  }
+
   async readCommit(oid) {
     if (this.commits.has(oid)) return this.commits.get(oid);
     const r = await this.git(['log', '-1', '-z', '--date=raw', FMT, oid, '--'], { check: false });

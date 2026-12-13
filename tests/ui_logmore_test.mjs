@@ -48,6 +48,16 @@ try {
   await page.waitForFunction("document.querySelectorAll('#log .row[data-oid]').length === 450", null, { timeout: 30000 });
   check('按下後顯示全部 450 筆', (await rows()) === 450);
   check('全部載入後按鈕消失', !(await page.isVisible('.log-more-btn')));
+  // SSH 遠端的「搜尋整個歷史」:在遠端用 git log 搜(c001 ~ c009 是最早的 9 個)
+  await page.fill('#log-filter', 'c00');
+  await page.press('#log-filter', 'Enter');
+  await page.waitForFunction("/搜尋完成/.test(document.getElementById('search-status').innerText)", null, { timeout: 30000 });
+  const found = await page.$$eval('#log .row[data-oid] .msg', (rs) => rs.map((r) => r.textContent));
+  check('遠端搜尋整個歷史:找到最早的 c009 ~ c001(新到舊)', JSON.stringify(found) === JSON.stringify(['c009', 'c008', 'c007', 'c006', 'c005', 'c004', 'c003', 'c002', 'c001']), JSON.stringify(found));
+  check('遠端搜尋:進度列寫出 commit 總數', (await page.innerText('#search-status')).includes('全部 450 個'), await page.innerText('#search-status'));
+  await page.click('#search-status .search-clear');
+  await page.waitForFunction("document.querySelectorAll('#log .row[data-oid] svg').length > 0");
+  check('遠端搜尋:清除後回到分支線', await page.isHidden('#search-status'));
   check('頁面沒有 JS 錯誤', errors.length === 0, errors.join('|'));
 } finally { await browser.close(); srv.kill(); sh(`rm -rf '${root}'`); }
 console.log(`\n${pass} 通過, ${fail} 失敗`);

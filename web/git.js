@@ -172,14 +172,15 @@ export class Repo {
   async readObject(oid) {
     const hit = this.objCache.get(oid);
     if (hit) return hit;
+    // 先查 pack(在記憶體裡);找不到才讀 loose 檔。瀏覽器裡讀不存在的檔案很慢,走訪上萬個 commit 時差很多
     let obj = null;
-    const loose = await this.fs.read(`.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
-    if (loose) obj = this.core.decodeLoose(loose);
-    else {
-      for (const p of this.packs) {
-        obj = this.core.packGet(p.handle, oid);
-        if (obj) break;
-      }
+    for (const p of this.packs) {
+      obj = this.core.packGet(p.handle, oid);
+      if (obj) break;
+    }
+    if (!obj) {
+      const loose = await this.fs.read(`.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+      if (loose) obj = this.core.decodeLoose(loose);
     }
     if (!obj) throw new GitError(`找不到物件 ${oid}`);
     if (obj.type !== 'blob') {
@@ -389,6 +390,46 @@ export class Repo {
       }
     }
     return out;
+  }
+
+  /**
+   * 搜尋整個歷史:從 starts 一路走到最早的 commit,找出符合 commitMatcher(query) 的 commit(新到舊)。
+   * 一次最多回傳 limit 筆;cursor 傳回上次的 cursor 就從停下的地方繼續(「載入更多」、停止後「繼續搜尋」)。
+   * 每看 256 個 commit 呼叫 onProgress({scanned, found}),並定時讓出主執行緒,畫面不會卡住;signal 中止時回傳 aborted。
+   * 回傳 {commits, cursor, done, scanned, aborted}
+   */
+  async searchLog(starts, query, { limit = 400, cursor = null, signal = null, onProgress = null } = {}) {
+    const match = commitMatcher(query);
+    const st = cursor || { heap: new CommitHeap(), seen: new Set(), scanned: 0, started: false };
+    if (!match) return { commits: [], cursor: st, done: true, scanned: 0, aborted: false };
+    if (!st.started) {
+      st.started = true;
+      for (const s of starts) {
+        if (!s || st.seen.has(s)) continue;
+        st.seen.add(s);
+        const c = await this.readCommit(s);
+        if (st.seen.has(c.oid) && c.oid !== s) continue; // tag 剝開後是已經放進來的 commit
+        st.seen.add(c.oid);
+        st.heap.push(c);
+      }
+    }
+    const found = [];
+    let lastYield = Date.now();
+    while (st.heap.size && found.length < limit && !signal?.aborted) {
+      const c = st.heap.pop();
+      st.scanned++;
+      if (match(c)) found.push(c);
+      for (const p of c.parents) {
+        if (st.seen.has(p)) continue;
+        st.seen.add(p);
+        try { st.heap.push(await this.readCommit(p)); } catch { /* shallow clone 缺物件 */ }
+      }
+      if ((st.scanned & 255) === 0) {
+        onProgress?.({ scanned: st.scanned, found: found.length, commits: found });
+        if (Date.now() - lastYield > 25) { await new Promise((r) => setTimeout(r, 0)); lastYield = Date.now(); }
+      }
+    }
+    return { commits: found, cursor: st, done: !st.heap.size, scanned: st.scanned, aborted: !!signal?.aborted && !!st.heap.size };
   }
 
   /** commit 與第一個 parent 的檔案差異 */
@@ -1359,4 +1400,52 @@ function nowStamp() {
   const sign = off >= 0 ? '+' : '-';
   const a = Math.abs(off);
   return `${Math.floor(d.getTime() / 1000)} ${sign}${String(Math.floor(a / 60)).padStart(2, '0')}${String(a % 60).padStart(2, '0')}`;
+}
+
+/**
+ * 搜尋 commit 的比對規則(WASM 與 SSH 遠端模式相同):
+ * 訊息(= git log -i -F --grep)、作者「名字 <email>」(= --author)、4 碼以上十六進位時比對 hash 開頭,都不分大小寫。
+ */
+export function commitMatcher(query) {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return null;
+  const hash = /^[0-9a-f]{4,40}$/.test(q) ? q : null;
+  return (c) => c.message.toLowerCase().includes(q)
+    || `${c.author.name} <${c.author.email}>`.toLowerCase().includes(q)
+    || (hash !== null && c.oid.startsWith(hash));
+}
+
+/** 依 committer 時間(新到舊)取出 commit 的 heap;同一秒的照放進來的順序 */
+class CommitHeap {
+  constructor() { this.a = []; this.n = 0; }
+  get size() { return this.a.length; }
+  _gt(x, y) { return x.c.committer.time > y.c.committer.time || (x.c.committer.time === y.c.committer.time && x.i < y.i); }
+  push(c) {
+    const a = this.a;
+    a.push({ c, i: this.n++ });
+    for (let k = a.length - 1; k > 0;) {
+      const p = (k - 1) >> 1;
+      if (!this._gt(a[k], a[p])) break;
+      [a[k], a[p]] = [a[p], a[k]];
+      k = p;
+    }
+  }
+  pop() {
+    const a = this.a;
+    const top = a[0];
+    const last = a.pop();
+    if (a.length) {
+      a[0] = last;
+      for (let k = 0; ;) {
+        const l = 2 * k + 1, r = l + 1;
+        let m = k;
+        if (l < a.length && this._gt(a[l], a[m])) m = l;
+        if (r < a.length && this._gt(a[r], a[m])) m = r;
+        if (m === k) break;
+        [a[k], a[m]] = [a[m], a[k]];
+        k = m;
+      }
+    }
+    return top.c;
+  }
 }
