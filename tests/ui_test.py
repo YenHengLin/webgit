@@ -129,7 +129,7 @@ def main():
         check("已暫存區一開始是空的並提示怎麼暫存", area_paths("staged") == [] and "按下面檔案右邊的 ＋ 暫存" in page.inner_text("#files .fsec.staged"))
         check("變更區列出修改檔與新檔案", area_paths("changes") == ["notes.txt", "src/app.js"], area_paths("changes"))
         check("新檔案標 U、修改標 M", file_row("notes.txt").locator(".st").inner_text() == "U" and file_row("src/app.js").locator(".st").inner_text() == "M")
-        check("沒暫存時 Commit 按鈕說明原因", page.is_disabled("#btn-commit") and page.inner_text("#commit-label") == "先暫存要 commit 的檔案")
+        check("沒暫存時 Commit 按鈕是「全部暫存並 Commit」", page.is_enabled("#btn-commit") and page.inner_text("#commit-label") == "全部暫存並 Commit(2 個檔案)", page.inner_text("#commit-label"))
         check("自動顯示第一個檔案的 diff", "notes.txt" in page.inner_text("#diff-file"), page.inner_text("#diff-file"))
 
         # ---------- 右邊:diff 滿版(並排 / 單欄 / 行內標示 / 跳轉)
@@ -348,10 +348,10 @@ def main():
         check("乾淨時檔案清單說明工作區是乾淨的", "工作區是乾淨的" in page.inner_text("#files"))
 
         # 建立分支並切換(頁內對話框)
-        dialog_answer, dialog_msgs = [True], []
+        dialog_msgs = []  # 瀏覽器內建的 confirm / alert 不應該出現(都改用 WebGit 自己的對話框)
         def on_dialog(d):
             dialog_msgs.append(d.message)
-            d.accept() if dialog_answer[0] else d.dismiss()
+            d.dismiss()
         page.on("dialog", on_dialog)
         page.click("#btn-new-branch")
         page.wait_for_selector("#dlg-branch[open]")
@@ -400,13 +400,13 @@ def main():
         check("帶入的合併訊息完整顯示(訊息框有長高)", msg_box_h > 45, msg_box_h)
 
         # 還有衝突標記就按 ＋:先警告,選「取消」就不暫存
-        dialog_answer[0] = False
-        dialog_msgs.clear()
         file_row("conf.txt").locator("button[title='暫存']").click()
+        page.wait_for_selector("#dlg-op[open]")
+        check("暫存仍有衝突標記的檔案會先警告", "衝突標記" in page.inner_text("#op-body") and "conf.txt" in page.inner_text("#op-body") and page.inner_text("#op-ok") == "仍要標記為已解決", page.inner_text("#op-body"))
+        check("警告預設停在「取消」", page.evaluate("document.activeElement.value") == "cancel")
+        page.click("#dlg-op button[value=cancel]")
         idle()
-        check("暫存仍有衝突標記的檔案會先警告", any("衝突標記" in m and "conf.txt" in m for m in dialog_msgs), dialog_msgs)
         check("警告選取消:檔案仍在衝突中", git(repo, "ls-files", "-u", "conf.txt") != "")
-        dialog_answer[0] = True
 
         # 逐處選擇
         file_row("conf.txt").click()
@@ -441,6 +441,8 @@ def main():
         page.wait_for_selector("#diff .cblock")
         idle()
         page.click("#diff button[data-whole='theirs']")
+        page.wait_for_selector("#dlg-op[open]")
+        page.click("#op-ok")
         page.wait_for_selector("#files li[data-area='staged'][data-path='README.md']")
         idle()
         check("整個用傳入的:內容 = 傳入的版本並已暫存", (repo / "README.md").read_text(encoding="utf-8") == "# feature side\n" and git(repo, "ls-files", "-u") == "")
@@ -576,6 +578,8 @@ def main():
         check("rebase 衝突:解衝突畫面標出「新的基底」與被搬的 commit", "新的基底" in page.inner_text("#diff .cside.ours .cside-head") and "rb 改 timeout" in page.inner_text("#diff .cside.theirs .cside-head"), page.inner_text("#diff .csides"))
         page.screenshot(path=str(SHOTS / "8-rebase-conflict.png"))
         page.click("#diff button[data-whole='theirs']")
+        page.wait_for_selector("#dlg-op[open]")
+        page.click("#op-ok")
         page.wait_for_selector("#files li[data-area='staged'][data-path='conf.txt']")
         idle()
         check("解完衝突後可以按「繼續 Rebase」", page.is_enabled("#btn-commit"))
@@ -664,6 +668,7 @@ def main():
             check("圖形化操作後 fsck 通過", False, e.stderr)
 
         check("頁面沒有 JS 錯誤", not errors, errors)
+        check("沒有出現瀏覽器內建的對話框(confirm / alert)", not dialog_msgs, dialog_msgs)
         browser.close()
     httpd.shutdown()
     shutil.rmtree(repo, ignore_errors=True)

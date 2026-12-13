@@ -1,5 +1,5 @@
 import { loadCore } from './wasm.js';
-import { Repo, GitError, isValidBranchName, OP_NAME, commitMatcher } from './git.js';
+import { Repo, GitError, isValidBranchName, OP_NAME, commitMatcher, mergeStatus } from './git.js';
 import { fsaFs, rememberHandle, recentHandles, ensurePermission } from './fsa.js';
 import { sshAvailable, serveAvailable, openSsh } from './remotefs.js';
 import { CliRepo } from './gitcli.js';
@@ -478,10 +478,10 @@ const wipCount = () => new Set([...S.status.staged, ...S.status.unstaged].map((x
 
 /** 只有工作目錄的兩區能暫存/取消暫存;舊 commit 的檔案是唯讀的 */
 const stageOne = async (e) => {
-  if (e.area === 'staged') return act(() => S.repo.unstage([e.path]));
+  if (e.area === 'staged') return actFiles([e.path], () => S.repo.unstage([e.path]));
   if (e.area === 'changes') {
     if (!(await confirmNoMarkers([e.path]))) return;
-    return act(() => S.repo.stage([e.path]));
+    return actFiles([e.path], () => S.repo.stage([e.path]));
   }
 };
 
@@ -494,7 +494,7 @@ async function confirmNoMarkers(paths) {
     if (raw && hasMarkers(new TextDecoder().decode(raw))) bad.push(p);
   }
   if (!bad.length) return true;
-  return confirm(`下面的檔案裡還有衝突標記(<<<<<<<)：\n${bad.join('\n')}\n\n確定要標記為已解決嗎？標記會一起被 commit。\n(點衝突檔可以在右邊逐處選擇要哪一邊)`);
+  return confirmDanger('檔案裡還有衝突標記', `下面的檔案裡還有 <<<<<<< 衝突標記：\n${bad.join('\n')}\n\n標記為已解決的話，這些標記會一起被 commit。點衝突檔可以在右邊逐處選擇要哪一邊。`, '仍要標記為已解決');
 }
 
 const AREA_TITLE = { staged: '已暫存:下次 commit 會包含', changes: '還沒暫存', commit: '這個 commit 改過的檔案(唯讀)' };
@@ -536,10 +536,10 @@ function renderWipPane() {
   $('files').replaceChildren(clean
     ? h('p', { class: 'files-empty' }, '工作區是乾淨的，沒有需要 commit 的東西。')
     : h('div', {},
-      fileSection('已暫存', staged, '全部取消暫存', () => act(() => S.repo.unstage(staged.map((x) => x.path))), '還沒有暫存的檔案。按下面檔案右邊的 ＋ 暫存。', 'staged'),
+      fileSection('已暫存', staged, '全部取消暫存', () => { const ps = staged.map((x) => x.path); actFiles(ps, () => S.repo.unstage(ps)); }, '還沒有暫存的檔案。按下面檔案右邊的 ＋ 暫存。', 'staged'),
       fileSection('變更', changes, '全部暫存', async () => {
         const paths = changes.map((x) => x.path);
-        if (await confirmNoMarkers(paths)) act(() => S.repo.stage(paths));
+        if (await confirmNoMarkers(paths)) actFiles(paths, () => S.repo.stage(paths));
       }, '沒有其他修改。', 'changes')));
 
   const n = staged.length;
@@ -552,7 +552,15 @@ function renderWipPane() {
     title = can ? '用下面的訊息 commit 這個解好的 commit，再接著套用剩下的' : '先解決所有衝突並暫存';
   } else if (op?.kind === 'merge') { can = true; label = '完成合併並 Commit'; }
   else if (op?.kind === 'cherry-pick' || op?.kind === 'revert') { can = n > 0; label = `完成 ${op.kind} 並 Commit`; }
-  else { can = n > 0 && op?.kind !== 'cli'; label = n ? `Commit ${n} 個已暫存的檔案` : '先暫存要 commit 的檔案'; }
+  else if (n) { can = op?.kind !== 'cli'; label = `Commit ${n} 個已暫存的檔案`; }
+  else if (changes.length) {
+    // 沒有暫存任何檔案:一鍵把「變更」區全部暫存再 commit(不用先按「全部暫存」)
+    S.commitAll = changes.map((x) => x.path);
+    can = op?.kind !== 'cli';
+    label = `全部暫存並 Commit(${changes.length} 個檔案)`;
+    title = `把「變更」區的 ${changes.length} 個檔案(含新檔案)全部暫存後 commit 到 ${branchLabel()}，作者 ${who.name} <${who.email}>`;
+  } else { can = false; label = '沒有要 commit 的修改'; }
+  if (op || n || !changes.length) S.commitAll = null;
   $('btn-commit').disabled = !can;
   $('commit-label').textContent = label;
   $('btn-commit').title = title;
@@ -919,9 +927,9 @@ async function resolveWhole(side) {
   const c = S.conflict;
   const name = side === 'ours' ? '目前的' : '傳入的';
   const del = !c.v[side];
-  if (!confirm(del
-    ? `${name}版本已經刪除了 ${c.path}。\n要刪除這個檔案來解決衝突嗎？`
-    : `整個 ${c.path} 都用${name}版本？\n檔案裡的其他內容(包括你在這裡選到一半的)都會被取代。`)) return;
+  if (!(await (del
+    ? confirmDanger(`刪除 ${c.path}？`, `${name}版本已經刪除了這個檔案。要刪除它來解決衝突嗎？`, '刪除檔案')
+    : confirmDanger(`整個 ${c.path} 都用${name}版本？`, '檔案裡的其他內容(包括你在這裡選到一半的)都會被取代。', `整個用${name}版本`)))) return;
   await act(() => S.repo.resolveConflict(c.path, side).then(() => true), del ? `已刪除 ${c.path}` : `已用${name}版本解決 ${c.path}`);
 }
 
@@ -1060,6 +1068,14 @@ function commitRow(c, labels, lead) {
   return clickable(row, () => selectCommit(c.oid));
 }
 
+/** 歷史最上面「未提交的變更」那一列的數字 */
+function renderWipRow() {
+  const n = S.status ? wipCount() : 0;
+  $('chg-count').textContent = n || '';
+  $('wip-row').classList.toggle('dirty', n > 0);
+  $('wip-base').textContent = n ? '' : '沒有修改';
+}
+
 async function renderLog() {
   if (S.search) { renderSearch(true); return; }
   $('search-status').hidden = true;
@@ -1068,10 +1084,7 @@ async function renderLog() {
     const repo = S.repo;
     const { starts, showWip, label } = logRange();
     $('wip-row').hidden = !showWip;
-    const n = S.status ? wipCount() : 0;
-    $('chg-count').textContent = n || '';
-    $('wip-row').classList.toggle('dirty', n > 0);
-    $('wip-base').textContent = n ? '' : '沒有修改';
+    renderWipRow();
     $('log-filter').placeholder = `搜尋 ${label || ''} 的 commit(Enter 搜尋整個歷史)`;
     const commits = await repo.log(starts.filter(Boolean), S.logLimit);
     if (S.search) return; // 讀取時按了 Enter
@@ -1432,9 +1445,13 @@ function askOp({ title, body = '', ok = '確定', danger = false, check = null, 
   return new Promise((resolve) => {
     dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? { check: !!check && $('op-check').checked, input: $('op-input').value } : null);
     dlg.showModal();
-    (input ? $('op-input') : $('op-ok')).focus();
+    // 危險的動作:預設停在「取消」,不小心按 Enter 不會執行
+    (input ? $('op-input') : danger ? dlg.querySelector('button[value=cancel]') : $('op-ok')).focus();
   });
 }
+
+/** 會丟掉東西的動作先確認;按鈕寫出要做的事(例如「捨棄修改」),不是「確定」 */
+const confirmDanger = (title, body, ok) => askOp({ title, body, ok, danger: true }).then(Boolean);
 
 /** 執行會動到歷史的操作;有衝突就切到「未提交的變更」讓使用者處理 */
 async function runOp(text, fn, okMsg) {
@@ -1597,9 +1614,29 @@ async function act(fn, okMsg) {
   await refresh();
 }
 
+/**
+ * 暫存 / 取消暫存 / 捨棄:只重算這幾個檔案的狀態,不重掃整個專案、不重畫歷史(大專案從幾秒變成一瞬間)。
+ * 失敗時照舊整個重新整理,畫面不會停在不對的狀態。
+ */
+async function actFiles(paths, fn, okMsg) {
+  const repo = S.repo;
+  if (!repo.statusPaths || !S.status) return act(fn, okMsg);
+  let done = false;
+  const r = await busy('處理中…', async () => {
+    const x = await fn();
+    S.status = mergeStatus(S.status, await repo.statusPaths(paths), paths);
+    done = true;
+    return x;
+  });
+  if (!done) { await refresh(); return; }
+  if (okMsg && r !== undefined) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok');
+  renderWipRow();
+  await busy('讀取…', renderSelection);
+}
+
 async function discard(path) {
-  if (!confirm(`捨棄 ${path} 的修改？\n檔案會還原成上次暫存的內容，這個動作無法復原。`)) return;
-  await act(() => S.repo.discard([path]).then(() => true), `已捨棄 ${path} 的修改`);
+  if (!(await confirmDanger(`捨棄 ${path} 的修改？`, '檔案會還原成上次暫存的內容，這個動作無法復原。', '捨棄修改'))) return;
+  await actFiles([path], () => S.repo.discard([path]).then(() => true), `已捨棄 ${path} 的修改`);
 }
 
 async function checkout(target) {
@@ -1643,7 +1680,7 @@ function newBranch(startOid, suggest = '', fromLabel = '') {
 }
 
 async function deleteBranch(name) {
-  if (!confirm(`刪除分支 ${name}？\n只會刪除分支名稱；如果需要，commit 還能從 git reflog 找回。`)) return;
+  if (!(await confirmDanger(`刪除分支 ${name}？`, '只會刪除分支名稱；如果需要，commit 還能從 git reflog 找回。', '刪除分支'))) return;
   await act(() => S.repo.deleteBranch(name).then(() => true), `已刪除分支 ${name}`);
 }
 
@@ -1655,7 +1692,9 @@ async function doCommit() {
     await runOp('繼續 rebase…', () => S.repo.rebaseContinue(msg), (x) => `Rebase 完成：重新套用了 ${x.count} 個 commit。`);
     return;
   }
+  const all = S.commitAll;
   await act(async () => {
+    if (all) await S.repo.stage(all);
     const oid = await S.repo.commit(msg);
     $('commit-msg').value = '';
     autoGrow();
