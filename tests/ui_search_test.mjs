@@ -81,8 +81,18 @@ try {
   // 1. 打字:只篩選已載入的 400 筆,底部有「搜尋整個歷史」
   const q = 'needle';
   const want = expect(q);
+  // 記下第一筆結果出現時的進度列:邊找邊出現,不是等整個歷史找完才一次列出
+  await page.evaluate(() => {
+    const ob = new MutationObserver(() => {
+      if (document.getElementById('search-status').hidden || !document.querySelector('#log .row[data-oid]')) return;
+      window.firstRowStatus = document.getElementById('search-status').innerText;
+      ob.disconnect();
+    });
+    window.watchFirstRow = () => ob.observe(document.getElementById('log'), { childList: true });
+  });
   await page.fill('#log-filter', q);
   await page.waitForFunction("document.querySelector('.search-all-btn')");
+  await page.evaluate(() => window.watchFirstRow());
   const loaded = await oids();
   check(`打字只篩選已載入的(${loaded.length} 筆,整個歷史有 ${want.length} 筆)`, loaded.length > 0 && loaded.length < want.length && eq(loaded, want.slice(0, loaded.length)), JSON.stringify([loaded.length, want.length]));
   check('打字時沒有搜尋進度列', await page.isHidden('#search-status'));
@@ -90,6 +100,8 @@ try {
   // 2. 按「搜尋整個歷史」:結果和 git 逐筆相同、平鋪清單(沒有線圖)
   await page.click('.search-all-btn');
   await waitStatus(/搜尋完成/);
+  const first = await page.evaluate(() => window.firstRowStatus);
+  check('結果邊找邊出現:第一筆出現時還在搜尋中', /搜尋中/.test(first || ''), String(first));
   check(`按鈕:找到整個歷史的 ${want.length} 筆,和 git log -i -F --grep 逐筆相同`, eq(await oids(), want));
   check('結果是平鋪清單(沒有線圖)', (await page.locator('#log .row[data-oid] svg').count()) === 0);
   check(`進度列寫出看過全部 ${total.toLocaleString('en-US')} 個、找到 ${want.length} 筆`, (await status()).includes(total.toLocaleString('en-US')) && (await status()).includes(`找到 ${want.length} 筆`), await status());
@@ -112,9 +124,10 @@ try {
   await page.press('#log-filter', 'Enter');
   await page.waitForSelector('.search-more-btn', { timeout: 60000 });
   check(`Enter:先列出 400 筆(作者名字 / email 也比對;共 ${wantA.length} 筆)`, eq(await oids(), wantA.slice(0, 400)));
-  await page.click('.search-more-btn');
-  await page.waitForFunction("document.querySelectorAll('#log .row[data-oid]').length === 800", null, { timeout: 60000 });
-  check('載入更多結果:再 400 筆,順序和 git 相同', eq(await oids(), wantA.slice(0, 800)));
+  await page.evaluate(() => { const t = document.getElementById('timeline'); t.scrollTop = t.scrollHeight; });
+  await page.waitForFunction("document.querySelectorAll('#log .row[data-oid]').length >= 800", null, { timeout: 60000 });
+  const scrolled = await oids();
+  check(`捲到底自動載入下一批結果,順序和 git 相同(${scrolled.length} 筆)`, scrolled.length >= 800 && eq(scrolled, wantA.slice(0, scrolled.length)));
 
   // 5. 停止:進度列一出現「停止」就按,停在中途;再按「繼續搜尋」搜到底
   await page.fill('#log-filter', 'nothing-matches-this');

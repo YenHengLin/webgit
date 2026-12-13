@@ -1061,8 +1061,9 @@ function commitRow(c, labels, lead) {
 }
 
 async function renderLog() {
-  if (S.search) { renderSearch(); return; }
+  if (S.search) { renderSearch(true); return; }
   $('search-status').hidden = true;
+  S.logMore = false;
   await busy('讀取歷史…', async () => {
     const repo = S.repo;
     const { starts, showWip, label } = logRange();
@@ -1092,6 +1093,7 @@ async function renderLog() {
     $('log').replaceChildren(frag);
     placeDetail();
     const more = commits.length >= S.logLimit;
+    S.logMore = more && !q; // 篩選時不自動載入(要找更早的請用「搜尋整個歷史」)
     if (q) {
       // 打字時只篩選已載入的;更早的 commit 要按「搜尋整個歷史」(或 Enter)
       const tail = h('div', { class: 'log-more' }, !shown && h('div', {}, `已載入的 ${commits.length} 筆裡找不到「${q}」。`));
@@ -1102,11 +1104,30 @@ async function renderLog() {
       } else if (shown) tail.append(h('div', {}, `已涵蓋 ${label} 的全部 ${commits.length} 個 commit。`));
       $('log').append(tail);
     } else if (more) {
-      const btn = h('button', { class: 'small-btn log-more-btn', type: 'button' }, `載入更多(目前 ${commits.length} 筆)`);
-      btn.addEventListener('click', () => { S.logLimit += 400; renderLog(); });
+      const btn = h('button', { class: 'small-btn log-more-btn', type: 'button', title: '捲到底會自動載入' }, `載入更多(目前 ${commits.length} 筆)`);
+      btn.addEventListener('click', loadMoreLog);
       $('log').append(h('div', { class: 'log-more' }, btn));
     }
   });
+  nearBottom();
+}
+
+async function loadMoreLog() {
+  if (S.logLoading || S.search) return;
+  S.logLoading = true;
+  try {
+    S.logLimit += 400;
+    await renderLog();
+  } finally { S.logLoading = false; }
+}
+
+/** 捲到離底部不到 300px:commit 列表載入下一批 400 筆,搜尋結果繼續找下一批 */
+function nearBottom() {
+  const t = $('timeline');
+  if (!t || t.scrollTop + t.clientHeight < t.scrollHeight - 300 || !t.clientHeight) return;
+  const s = S.search;
+  if (s) { if (!s.running && !s.done && !s.stopped && !s.error) continueSearch(); }
+  else if (S.logMore && !S.logLoading) loadMoreLog();
 }
 
 // ---------- 搜尋整個歷史:從左邊選的範圍一路找到最早的 commit,結果用平鋪清單(一次 400 筆)
@@ -1147,7 +1168,7 @@ async function continueSearch() {
         s.scanned = p.scanned;
         s.partial = p.commits;
         // 找到新的就把列加上去(最多每 300ms 重畫一次),否則只更新進度文字
-        if (p.commits.length !== lastN && Date.now() - lastT > 300) { lastN = p.commits.length; lastT = Date.now(); renderSearch(); } else searchStatus();
+        if (p.commits.length !== lastN && (!lastN || Date.now() - lastT > 300)) { lastN = p.commits.length; lastT = Date.now(); renderSearch(); } else searchStatus();
       },
     });
     if (S.search !== s) return;
@@ -1192,24 +1213,33 @@ function searchStatus() {
   ].filter(Boolean)); // replaceChildren 會把 false 變成文字
 }
 
-function renderSearch() {
+/** 畫搜尋結果;結果只會往後增加,所以只補上新的列(full = 整個重畫,例如重新整理後標籤變了) */
+function renderSearch(full = false) {
   const s = S.search;
   $('wip-row').hidden = true;
   searchStatus();
   const list = [...s.results, ...s.partial];
+  const log = $('log');
+  log.querySelector(':scope > .log-more')?.remove();
+  const drawn = !full && S.searchDrawn?.s === s ? S.searchDrawn.n : 0;
+  if (!drawn) { log.replaceChildren(); S.commitByOid = new Map(); S.graph = new Map(); }
   const labels = refLabels();
-  S.commitByOid = new Map(list.map((c) => [c.oid, c]));
-  S.graph = new Map(list.map((c) => [c.oid, { row: null, width: 0, flat: true }]));
   const frag = document.createDocumentFragment();
-  for (const c of list) frag.append(commitRow(c, labels, null));
-  $('log').replaceChildren(frag);
-  placeDetail();
+  for (const c of list.slice(drawn)) {
+    S.commitByOid.set(c.oid, c);
+    S.graph.set(c.oid, { row: null, width: 0, flat: true });
+    frag.append(commitRow(c, labels, null));
+  }
+  log.append(frag);
+  S.searchDrawn = { s, n: list.length };
+  if (!drawn || list.length > drawn) placeDetail();
   if (s.running || s.error) return;
   if (!list.length && (s.done || s.stopped)) $('log').append(h('div', { class: 'log-more' }, s.done ? `${s.label} 的整個歷史裡都找不到「${s.q}」。` : `目前還沒找到「${s.q}」。`));
   if (!s.done && !s.stopped) {
-    const btn = h('button', { class: 'small-btn log-more-btn search-more-btn', type: 'button' }, `載入更多結果(目前 ${fmtN(list.length)} 筆)`);
+    const btn = h('button', { class: 'small-btn log-more-btn search-more-btn', type: 'button', title: '捲到底會自動繼續找' }, `載入更多結果(目前 ${fmtN(list.length)} 筆)`);
     btn.addEventListener('click', continueSearch);
     $('log').append(h('div', { class: 'log-more' }, btn));
+    nearBottom();
   }
 }
 
@@ -1704,6 +1734,8 @@ $('log-filter').addEventListener('keydown', (e) => {
   else if (e.key === 'Escape' && $('log-filter').value) { e.preventDefault(); e.stopPropagation(); clearSearch(); }
 });
 clickable($('wip-row'), selectWip);
+let scrollTimer;
+$('timeline').addEventListener('scroll', () => { clearTimeout(scrollTimer); scrollTimer = setTimeout(nearBottom, 80); }, { passive: true });
 // ------------------------------------------------------------ 版面:拖曳調整欄寬、收起歷史、摺疊分支、diff 放大
 const LAYOUT_KEY = 'webgit.layout';
 const DEFAULT_LAYOUT = { side: 300, center: null, historyOpen: true, refsOpen: true, headH: null };

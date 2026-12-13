@@ -43,11 +43,13 @@ try {
   await page.waitForSelector('#log .row', { timeout: 30000 });
   const rows = () => page.locator('#log .row[data-oid]').count();
   check('一開始顯示 400 筆', (await rows()) === 400, String(await rows()));
-  check('底部有「載入更多」按鈕', await page.isVisible('.log-more-btn'));
-  await page.click('.log-more-btn');
+  check('底部有「載入更多」(捲到底會自動載入)', (await page.locator('.log-more-btn').count()) === 1);
+  // 捲到底:自動載入下一批,不用按按鈕
+  await page.evaluate(() => { const t = document.getElementById('timeline'); t.scrollTop = t.scrollHeight; });
   await page.waitForFunction("document.querySelectorAll('#log .row[data-oid]').length === 450", null, { timeout: 30000 });
-  check('按下後顯示全部 450 筆', (await rows()) === 450);
-  check('全部載入後按鈕消失', !(await page.isVisible('.log-more-btn')));
+  check('捲到底自動顯示全部 450 筆', (await rows()) === 450);
+  check('載入後捲動位置沒有跳回最上面', (await page.evaluate(() => document.getElementById('timeline').scrollTop)) > 1000);
+  check('全部載入後沒有「載入更多」', (await page.locator('.log-more-btn').count()) === 0);
   // SSH 遠端的「搜尋整個歷史」:在遠端用 git log 搜(c001 ~ c009 是最早的 9 個)
   await page.fill('#log-filter', 'c00');
   await page.press('#log-filter', 'Enter');

@@ -46,7 +46,7 @@ SSH mode needs `serve.py`.
 - **變更**:已暫存 / 未暫存 / 未追蹤三欄,點檔案看 diff,一鍵暫存、取消暫存、捨棄修改
 - **Commit**(Ctrl+Enter),作者可在設定裡指定
 - **分支**:點一下分支就跳出選單 → 切換、**合併**、**rebase**、開分支、刪除
-- **歷史**:含分支線圖;搜尋框打字篩選已載入的 commit,按 Enter **搜尋整個歷史**(訊息 / 作者名字與 email / hash 開頭,可停止,結果和 `git log -i -F --grep` / `--author` 相同;20,000 個 commit 瀏覽器約 0.2 秒搜完);點 commit 往下展開完整說明,可 **cherry-pick**、**revert**、開分支、checkout
+- **歷史**:含分支線圖;搜尋框打字篩選已載入的 commit,按 Enter **搜尋整個歷史**(結果邊找邊出現、捲到底自動載入;訊息 / 作者名字與 email / hash 開頭,可停止,結果和 `git log -i -F --grep` / `--author` 相同;20,000 個 commit 瀏覽器約 0.2 秒搜完);點 commit 往下展開完整說明,可 **cherry-pick**、**revert**、開分支、checkout
 - **Stash**:把修改先收起來(可含新檔案),之後套用 / 套用並刪除
 - **解衝突**:合併、rebase、cherry-pick 遇到衝突時逐處選擇要哪一邊,可繼續 / 略過 / 放棄
 
