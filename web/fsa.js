@@ -110,6 +110,13 @@ export async function rememberHandle(handle, extra = {}) {
   await tx('readwrite', (s) => s.put([entry, ...rest].slice(0, 8), 'recent'));
   return entry;
 }
+/** 從「最近開啟」移除這個資料夾(只是不再列出,不會動到資料夾本身) */
+export async function forgetHandle(handle) {
+  const list = await recentHandles();
+  const keep = [];
+  for (const e of list) if (!(await e.handle.isSameEntry(handle).catch(() => false))) keep.push(e);
+  await tx('readwrite', (s) => s.put(keep, 'recent'));
+}
 /** 最近開過的資料夾,新的在前。舊版只存 handle,讀出來時補成 { id: null, handle } */
 export async function recentHandles() {
   let raw;

@@ -25,21 +25,25 @@
       <span id="head-oid" class="mono muted" title="目前 commit"></span>
       <span id="sync-badge" class="sync-badge" hidden></span>
       <span id="sync-group" class="sync-group" role="group" aria-label="遠端同步" hidden>
-        <button id="btn-fetch" class="ghost" title="Fetch:從遠端抓最新的 commit,不改動你的分支"><i data-icon="refresh"></i><span>Fetch</span></button>
-        <button id="btn-pull" class="ghost" title="Pull:抓取並把遠端的更新合併進目前分支"><i data-icon="down"></i><span>Pull</span></button>
-        <button id="btn-push" class="ghost" title="Push:把目前分支推到遠端"><i data-icon="up"></i><span>Push</span></button>
+        <button id="btn-fetch" class="ghost" aria-label="Fetch" title="Fetch:從遠端抓最新的 commit,不改動你的分支"><i data-icon="cloud"></i><span>Fetch</span></button>
+        <button id="btn-pull" class="ghost" aria-label="Pull" title="Pull:抓取並把遠端的更新合併進目前分支"><i data-icon="down"></i><span>Pull</span></button>
+        <button id="btn-push" class="ghost" aria-label="Push" title="Push:把目前分支推到遠端"><i data-icon="up"></i><span>Push</span></button>
       </span>
     </div>
     <div class="spacer"></div>
     <div id="busy" class="busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="busy-text"></span></div>
-    <button id="btn-refresh" class="ghost" title="重新掃描檔案(快捷鍵 R)" hidden><i data-icon="refresh"></i><span>重新整理</span></button>
-    <button id="btn-settings" class="ghost" title="設定"><i data-icon="settings"></i><span>設定</span></button>
+    <button id="btn-refresh" class="ghost" aria-label="重新整理" title="重新掃描檔案(快捷鍵 R)" hidden><i data-icon="refresh"></i><span>重新整理</span></button>
+    <button id="btn-settings" class="ghost" aria-label="設定" title="設定"><i data-icon="settings"></i><span>設定</span></button>
   </header>
 
   <section id="welcome" class="welcome">
     <div class="welcome-inner">
       <h1>開一個專案資料夾，就能看到它的分支和歷史</h1>
       <p class="lead">不用安裝任何 App。檔案留在你的電腦裡，讀取和計算都在瀏覽器裡的 WebAssembly 完成。</p>
+      <div id="recent-wrap" hidden>
+        <h2 class="section-title">最近開啟</h2>
+        <div id="recent" class="recent"></div>
+      </div>
       <button id="btn-open" class="primary big"><i data-icon="folder"></i><span>開啟專案資料夾</span></button>
       <p class="hint">選有 <code>.git</code> 的那一層，例如 <code>D:\projects\my-app</code>。瀏覽器詢問時請允許「編輯檔案」。</p>
       <form id="ssh-form" class="ssh-form" autocomplete="off">
@@ -64,10 +68,6 @@
         <p id="ssh-hint" class="hint small">格式是 <code>使用者@主機:路徑</code>，也可以用 <code>~/.ssh/config</code> 裡的主機名稱，例如 <code>myserver:~/project</code>。用這台電腦的 SSH 金鑰登入，主機要密碼時會再請你輸入。遠端要有 <code>git</code>。</p>
         <p id="ssh-off" class="notice warn" hidden><i data-icon="alert"></i><span>要用 <code>start.cmd</code>（或 <code>python serve.py</code>）啟動 WebGit 才能連 SSH。</span></p>
       </form>
-      <div id="recent-wrap" hidden>
-        <h2 class="section-title">最近開啟</h2>
-        <div id="recent" class="recent"></div>
-      </div>
       <p id="unsupported" class="notice warn" hidden><i data-icon="alert"></i>這個瀏覽器不能讀寫本機資料夾（SSH 遠端仍可使用）。要開本機資料夾請改用桌機版 Chrome 或 Edge。</p>
       <p class="muted small">WebAssembly 核心:<span id="wasm-state">載入中…</span></p>
     </div>

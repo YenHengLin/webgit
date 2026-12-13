@@ -21,6 +21,8 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections import deque
+import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -109,6 +111,62 @@ assert "'" not in LOOP
 
 def shq(s):
     return shlex.quote(s)
+
+
+# ---- 本機資料夾模式第一次同步:瀏覽器只知道資料夾名稱,幫忙找出它在電腦上的完整路徑
+FIND_SKIP = {"node_modules", "windows", "program files", "program files (x86)", "programdata", "appdata",
+             "$recycle.bin", "system volume information", "library", "proc", "sys", "dev", "venv", "__pycache__"}
+
+
+def find_roots():
+    env = os.environ.get("WEBGIT_FIND_ROOTS")  # 測試用:只在這些資料夾找
+    if env:
+        return [p for p in env.split(os.pathsep) if p]
+    roots = [str(Path.home()), str(HERE.parent)]
+    if os.name == "nt":
+        roots += [f"{c}:\\" for c in "CDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.isdir(f"{c}:\\")]
+    return roots
+
+
+def find_repos(name, oid, depth=4, budget=3.0):
+    """在常用的位置找名稱是 name、HEAD 是 oid 的 git 專案(最多往下 depth 層、找 budget 秒),回傳完整路徑"""
+    same = (lambda a, b: a.lower() == b.lower()) if os.name == "nt" else (lambda a, b: a == b)
+    deadline = time.monotonic() + budget
+    seen, cands = set(), []
+    for root in find_roots():
+        queue = deque([(root, 0)])
+        while queue and time.monotonic() < deadline:
+            d, lvl = queue.popleft()
+            real = os.path.realpath(d)
+            if real in seen:
+                continue
+            seen.add(real)
+            if same(os.path.basename(real.rstrip("\\/")), name) and os.path.exists(os.path.join(d, ".git")):
+                cands.append(os.path.normpath(d))
+            if lvl >= depth:
+                continue
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        n = e.name
+                        if n.startswith(".") or n.lower() in FIND_SKIP:
+                            continue
+                        try:
+                            if e.is_dir(follow_symlinks=False):
+                                queue.append((e.path, lvl + 1))
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+    found = []
+    for c in dict.fromkeys(cands):
+        try:
+            r = subprocess.run(["git", "-C", c, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip() == oid:
+            found.append(c)
+    return {"paths": found[:5], "timedOut": time.monotonic() >= deadline}
 
 
 def safe_rel(p):
@@ -490,6 +548,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         raise ValueError("密碼格式錯誤")
                     sid, s, extra = open_with_password(target, password, bool(req.get("setupKey")))
                 return self.reply(200, {"sid": sid, **s.info, **extra})
+            if url.path == "/api/find-repo":
+                req = json.loads(body)
+                name, oid = req["name"], req["oid"]
+                if not isinstance(name, str) or not name or any(c in name for c in "/\\\0") or name in (".", ".."):
+                    raise ValueError("資料夾名稱格式錯誤")
+                if not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}", oid):
+                    raise ValueError("commit 格式錯誤")
+                return self.reply(200, find_repos(name, oid))
             if url.path == "/api/ssh/close":
                 s = SESSIONS.pop(q.get("sid"), None)
                 if s:

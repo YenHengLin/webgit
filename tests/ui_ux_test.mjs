@@ -156,6 +156,162 @@ try {
   await page.waitForFunction(() => !document.querySelector('#branches li[data-ref="refs/heads/old-idea"]')); await idle();
   check('按「刪除分支」:分支刪掉了', !(await page.evaluate(() => window.webgit.state.refs.some((r) => r.short === 'old-idea'))));
 
+  // ---------- 4. 點 commit:說明只在中間展開一份,左上只留一行
+  console.log('== commit 說明不重複');
+  const rowOf = (msg) => page.locator('#log .row[data-oid]', { hasText: msg }).first();
+  const filesTop = () => page.evaluate(() => document.getElementById('files').getBoundingClientRect().top);
+  await rowOf('改第 30 次').click();
+  await page.waitForSelector('.row-detail'); await idle();
+  check('中間展開了完整說明與操作按鈕', (await page.innerText('.row-detail')).includes('第 30 次的說明') && (await page.locator('.row-detail .rd-acts button').count()) === 5);
+  check('左上只留一行標題:不重複說明、不重複按鈕', (await page.getAttribute('#sel-head', 'class')).includes('compact') && !(await page.isVisible('#sel-head .sel-body')) && !(await page.isVisible('#sel-head .sel-actions')) && (await page.isVisible('#sel-head .sel-title')));
+  const compactTop = await filesTop();
+  await rowOf('改第 30 次').click(); // 再點一次 = 收合
+  await page.waitForFunction(() => !document.querySelector('.row-detail'));
+  check('收合中間的說明:左上改顯示完整說明', !(await page.getAttribute('#sel-head', 'class')).includes('compact') && (await page.isVisible('#sel-head .sel-body')));
+  const acts = await page.$$eval('#sel-head .sel-actions button', (bs) => bs.map((b) => b.textContent.trim()));
+  check('左上的按鈕有文字(不是只有圖示)', eq(acts, ['Cherry-pick', 'Revert', '開分支', 'Checkout', '複製 hash']), JSON.stringify(acts));
+  check('展開時左上比較矮,檔案清單往上', compactTop < (await filesTop()), JSON.stringify([compactTop, await filesTop()]));
+
+  // ---------- 5. 歷史清單用鍵盤移動
+  console.log('== 歷史用鍵盤移動');
+  const viewOid = () => page.evaluate(() => window.webgit.state.view?.oid || window.webgit.state.view?.kind);
+  const focused = () => page.evaluate(() => document.activeElement.dataset.oid || document.activeElement.id);
+  const settle = async () => { await page.waitForTimeout(250); await idle(); };
+  const rowIds = await page.$$eval('#log .row[data-oid]', (rs) => rs.map((r) => r.dataset.oid));
+  await page.locator(`#log .row[data-oid="${rowIds[1]}"]`).click(); await idle();
+  await page.keyboard.press('ArrowDown'); await settle();
+  check('↓:移到下一個 commit,右邊跟著換', (await focused()) === rowIds[2] && (await viewOid()) === rowIds[2], JSON.stringify([await focused(), await viewOid()]));
+  check('↓ 換 commit 時照樣展開說明(和點的時候一樣)', (await page.locator('.row-detail').count()) === 1);
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp');
+  await settle();
+  check('↑ 到最上面:回到「未提交的變更」', (await focused()) === 'wip-row' && (await viewOid()) === 'wip', JSON.stringify([await focused(), await viewOid()]));
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowDown');
+  await settle();
+  check('按住 ↓ 連按:停下時選到第 6 個 commit', (await focused()) === rowIds[5] && (await viewOid()) === rowIds[5], JSON.stringify([await focused(), await viewOid()]));
+  await page.keyboard.press('Enter'); await idle();
+  check('Enter:收合說明', (await page.locator('.row-detail').count()) === 0);
+  await page.keyboard.press('ArrowDown'); await settle();
+  check('收合後再移動:保持收合', (await viewOid()) === rowIds[6] && (await page.locator('.row-detail').count()) === 0);
+  await page.keyboard.press('End'); await settle();
+  check('End:最後一個 commit,而且捲到看得見', (await focused()) === rowIds.at(-1) && await page.evaluate(() => { const r = document.activeElement.getBoundingClientRect(), t = document.getElementById('timeline').getBoundingClientRect(); return r.top >= t.top && r.bottom <= t.bottom; }));
+  await page.keyboard.press('Home'); await settle();
+  check('Home:回到「未提交的變更」', (await focused()) === 'wip-row' && (await viewOid()) === 'wip');
+
+  // ---------- 6. 歡迎頁:「最近開啟」在最上面,每一項可以移除
+  console.log('== 最近開啟');
+  await page.evaluate(async () => {
+    const opfs = await navigator.storage.getDirectory();
+    const { rememberHandle } = await import('./fsa.js');
+    await rememberHandle(await opfs.getDirectoryHandle('old-project', { create: true }));
+    localStorage.setItem('webgit.ssh', JSON.stringify(['me@old-host:/srv/app']));
+  });
+  await page.click('#btn-switch-repo');
+  await page.waitForSelector('#welcome:not([hidden]) #recent-wrap:not([hidden])');
+  await page.waitForFunction(() => document.querySelectorAll('#recent .recent-item').length === 3);
+  const tops = await page.evaluate(() => ['recent-wrap', 'btn-open', 'ssh-form'].map((id) => document.getElementById(id).getBoundingClientRect().top));
+  check('「最近開啟」排在「開啟專案資料夾」和 SSH 表單上面', tops[0] < tops[1] && tops[1] < tops[2], JSON.stringify(tops));
+  const items = () => page.$$eval('#recent .recent-open', (bs) => bs.map((b) => b.textContent.trim()));
+  check('資料夾和 SSH 都列出來,每一項都有移除鈕', eq(await items(), ['old-project', 'ux', 'me@old-host:/srv/app']) && (await page.locator('#recent .recent-x').count()) === 3, JSON.stringify(await items()));
+  await page.click('#recent .recent-x[aria-label="從最近開啟移除 old-project"]');
+  await page.waitForFunction(() => document.querySelectorAll('#recent .recent-item').length === 2);
+  await page.click('#recent .recent-x[aria-label="從最近開啟移除 me@old-host:/srv/app"]');
+  await page.waitForFunction(() => document.querySelectorAll('#recent .recent-item').length === 1);
+  await page.reload();
+  await page.waitForSelector('#recent-wrap:not([hidden])');
+  check('移除後重新載入:只剩 ux(移除有存起來)', eq(await items(), ['ux']), JSON.stringify(await items()));
+  check('移除不會動到資料夾本身', await page.evaluate(async () => { try { await (await navigator.storage.getDirectory()).getDirectoryHandle('old-project'); return true; } catch { return false; } }));
+  await page.locator('#recent .recent-open', { hasText: 'ux' }).click();
+  await page.waitForSelector('#app:not([hidden])');
+  await page.waitForFunction("document.querySelectorAll('#log .row[data-oid]').length > 0"); await idle();
+
+  // ---------- 7. 新檔案可以刪除;已暫存的修改可以直接捨棄
+  console.log('== 刪除新檔案、捨棄已暫存的修改');
+  await page.locator('#wip-row').click(); await idle();
+  await pageWrite('scratch/tmp.txt', 'tmp\n');
+  const trash = page.locator('#files li[data-path="scratch/tmp.txt"] button[aria-label="刪除這個新檔案"]');
+  check('新檔案有「刪除這個新檔案」按鈕', (await trash.count()) === 1);
+  await trash.click();
+  await page.waitForSelector('#dlg-op[open]');
+  check('刪除新檔案先確認,按鈕寫「刪除檔案」', (await page.innerText('#op-ok')) === '刪除檔案' && (await page.innerText('#op-body')).includes('還沒有被 git 追蹤'));
+  await page.click('#op-ok');
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path="scratch/tmp.txt"]')); await idle();
+  check('按「刪除檔案」:檔案刪掉了', await page.evaluate(async () => !(await window.webgit.state.fs.stat('scratch/tmp.txt'))));
+  await pageWrite('src/m6/f6.js', 'staged edit\n');
+  await page.locator('#files li[data-path="src/m6/f6.js"] button[aria-label="暫存"]').click();
+  await page.waitForSelector('.fsec.staged li[data-path="src/m6/f6.js"]'); await idle();
+  await pageWrite('src/m6/f6.js', 'staged edit\nand more\n');
+  await pageWrite('new-staged.txt', 'n\n');
+  await page.locator('#files li[data-path="new-staged.txt"] button[aria-label="暫存"]').click();
+  await page.waitForSelector('.fsec.staged li[data-path="new-staged.txt"]'); await idle();
+  check('已暫存的新檔案:只有「取消暫存」(不會誤刪)', eq(await page.$$eval('.fsec.staged li[data-path="new-staged.txt"] button', (bs) => bs.map((b) => b.getAttribute('aria-label'))), ['取消暫存']));
+  await page.locator('.fsec.staged li[data-path="src/m6/f6.js"] button.danger').click();
+  await page.waitForSelector('#dlg-op[open]');
+  check('捨棄已暫存的修改:說明連還沒暫存的修改也會還原', (await page.innerText('#op-body')).includes('包括還沒暫存的修改') && (await page.innerText('#op-ok')) === '捨棄修改');
+  await page.click('#op-ok');
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path="src/m6/f6.js"]')); await idle();
+  check('捨棄後:檔案回到上一個 commit 的內容,兩區都沒有它', (await pageRead('src/m6/f6.js')) === 'export const v6 = 6;\n');
+  const st7 = await page.evaluate(async () => { const s = await window.webgit.state.repo.status(); return [s.staged.map((x) => x.path), s.unstaged.map((x) => x.path)]; });
+  check('git 的狀態也乾淨(只剩暫存的新檔)', eq(st7, [['new-staged.txt'], []]), JSON.stringify(st7));
+  await page.locator('.fsec.staged li[data-path="new-staged.txt"] button[aria-label="取消暫存"]').click();
+  await page.waitForSelector('.fsec.changes li[data-path="new-staged.txt"]'); await idle();
+  await page.locator('#files li[data-path="new-staged.txt"] button[aria-label="刪除這個新檔案"]').click();
+  await page.click('#op-ok');
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path]')); await idle();
+
+  // ---------- 8. 本機資料夾沒有設定遠端:不顯示 Fetch / Pull / Push;加了遠端就出現
+  console.log('== 沒有遠端時的同步按鈕');
+  check('沒有設定遠端:不顯示 Fetch / Pull / Push', await page.isHidden('#sync-group'));
+  const cfg = await pageRead('.git/config');
+  await pageWrite('.git/config', `${cfg}[remote "origin"]\n\turl = https://example.invalid/ux.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
+  check('命令列加了 remote 之後重新整理:出現 Fetch / Pull / Push', await page.isVisible('#btn-fetch') && await page.isVisible('#btn-push'));
+  await pageWrite('.git/config', cfg);
+  check('拿掉 remote:又隱藏', await page.isHidden('#sync-group'));
+
+  // ---------- 9. 很大的 diff:先畫 3,000 行,可以再多顯示或全部顯示
+  console.log('== 大 diff 顯示全部');
+  await pageWrite('big.txt', Array.from({ length: 8000 }, (_, i) => `row ${i} changed`).join('\n') + '\n'); // 8,000 行全改 = 16,000 行差異
+  await page.locator('#files li[data-path="big.txt"]').click(); await idle();
+  await page.click('#mode-unified');
+  const lines = () => page.$$eval('#diff .diff-file tr', (rs) => rs.length);
+  const more = () => page.innerText('#diff .diff-more');
+  check('先畫前 3,000 行,底下說明共幾行', (await lines()) === 3000 && (await more()).includes('共 16,000 行'), JSON.stringify([await lines(), await more()]));
+  await page.evaluate(() => { const d = document.getElementById('diff'); d.scrollTop = d.scrollHeight; });
+  const scrolledTo = await page.evaluate(() => document.getElementById('diff').scrollTop);
+  await page.locator('#diff .diff-more button', { hasText: '再顯示 3,000 行' }).click();
+  check('「再顯示 3,000 行」:變成 6,000 行,捲動位置不變', (await lines()) === 6000 && (await page.evaluate(() => document.getElementById('diff').scrollTop)) === scrolledTo, JSON.stringify([await lines(), scrolledTo]));
+  await page.locator('#diff .diff-more button', { hasText: '全部顯示' }).click();
+  check('「全部顯示」:16,000 行都畫出來,說明消失', (await lines()) === 16000 && !(await page.locator('#diff .diff-more').count()), String(await lines()));
+  await page.click('#mode-split');
+  check('切回並排:仍然全部顯示', !(await page.locator('#diff .diff-more').count()));
+  await page.locator('#files li[data-path="big.txt"] button.danger').click();
+  await page.click('#op-ok');
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path="big.txt"]')); await idle();
+
+  // ---------- 10. 窄視窗:頂端的按鈕不換行(窄的時候只顯示圖示,滑鼠移上去和讀螢幕軟體仍有名稱)
+  console.log('== 窄視窗');
+  await pageWrite('.git/config', `${cfg}[remote "origin"]\n\turl = https://example.invalid/ux.git\n`); // 讓同步按鈕出現,最擠的情況
+  await page.evaluate(async () => { const S = window.webgit.state; await S.repo.createBranch('feature/login-page-redesign-v2', S.head.oid); await S.repo.checkout('feature/login-page-redesign-v2'); });
+  await page.evaluate(() => window.webgit.refresh()); await idle();
+  const header = () => page.evaluate(() => {
+    const bs = [...document.querySelectorAll('header.top button')].filter((b) => b.offsetParent);
+    return {
+      tallest: Math.max(...bs.map((b) => b.getBoundingClientRect().height)),
+      headerH: document.querySelector('header.top').getBoundingClientRect().height,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      names: bs.map((b) => b.getAttribute('aria-label') || b.textContent.trim()),
+    };
+  });
+  for (const w of [1400, 1024, 900, 800, 700]) {
+    await page.setViewportSize({ width: w, height: 760 });
+    await page.waitForTimeout(150);
+    const r = await header();
+    check(`${w}px:頂端按鈕都是一行、沒有水平捲軸`, r.tallest <= 34 && r.headerH <= 52 && !r.overflow, JSON.stringify(r));
+    if (w === 900) await page.screenshot({ path: path.join(here, 'screenshots', '11-narrow-header.png'), clip: { x: 0, y: 0, width: 900, height: 120 } });
+    if (w === 700) check('700px:只剩圖示的按鈕仍有名稱', ['Fetch', 'Pull', 'Push', '重新整理', '設定'].every((n) => r.names.some((x) => x.includes(n))), JSON.stringify(r.names));
+  }
+  await page.setViewportSize({ width: 1400, height: 860 });
+  await pageWrite('.git/config', cfg);
+
   check('沒有頁面錯誤、沒有瀏覽器內建的對話框', errors.length === 0, errors.join('\n'));
 } finally {
   await browser.close();

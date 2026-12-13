@@ -31,9 +31,11 @@ commit(peer, 'a.txt', 'a', 'base'); G(peer, 'push -q -u origin main');
 sh(`git clone -q '${bare}' '${me}' 2>/dev/null && git clone -q '${bare}' '${other}' 2>/dev/null`);
 G(me, 'config user.name M'); G(me, 'config user.email m@x');
 commit(other, 'x.txt', 'x', 'other only');
+// 同名但不是同一個專案(commit 不同)的資料夾:自動尋找時不能被選上
+sh(`mkdir -p '${root}/decoy' && git clone -q '${other}' '${root}/decoy/me' 2>/dev/null`);
 
 const abs = (p) => (p ? path.join(me, p) : me);
-const srv = spawn(process.platform === 'win32' ? 'python' : 'python3',[path.join(here, '..', 'serve.py'), String(PORT), '--no-browser'], { stdio: 'ignore' });
+const srv = spawn(process.platform === 'win32' ? 'python' : 'python3',[path.join(here, '..', 'serve.py'), String(PORT), '--no-browser'], { stdio: 'ignore', env: { ...process.env, WEBGIT_FIND_ROOTS: root } });
 const browser = await chromium.launch();
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT}/`)).ok) break; } catch { /* 等 */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -69,6 +71,9 @@ try {
 
   commit(me, 'm1.txt', 'm1', 'mine 1');
   await page.click('#btn-push');
+  await page.waitForSelector('#dlg-op[open]');
+  const filled = await page.inputValue('#op-input');
+  check('第一次同步:自動找到這個資料夾的路徑並填好(同名但 commit 不同的不算)', path.resolve(filled) === path.resolve(me) && (await page.innerText('#op-ok')) === '使用這個路徑', JSON.stringify([filled, await page.innerText('#op-body')]));
   await answer(other); // 錯的路徑(commit 不同)
   await page.waitForFunction("document.querySelector('#op-body').textContent.includes('不是同一個')");
   check('路徑指到別的專案:被擋並說明,對話框仍開著', await page.isVisible('#dlg-op'));

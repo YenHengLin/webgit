@@ -36,6 +36,14 @@ function b64(data) {
   return btoa(s);
 }
 
+/** 請 serve.py 找出名稱是 name、HEAD 是 oid 的專案在電腦上的完整路徑(本機資料夾第一次同步用);找不到回傳 [] */
+export async function findLocalRepo(name, oid) {
+  try {
+    const r = await api('/api/find-repo', { name, oid });
+    return r.ok ? (await r.json()).paths || [] : [];
+  } catch { return []; }
+}
+
 /** 這個頁面是不是由 serve.py 提供(才有 SSH 功能) */
 export async function sshAvailable() {
   try {

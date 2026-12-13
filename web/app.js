@@ -1,7 +1,7 @@
 import { loadCore } from './wasm.js';
 import { Repo, GitError, isValidBranchName, OP_NAME, commitMatcher, mergeStatus } from './git.js';
-import { fsaFs, rememberHandle, recentHandles, ensurePermission } from './fsa.js';
-import { sshAvailable, serveAvailable, openSsh } from './remotefs.js';
+import { fsaFs, rememberHandle, recentHandles, forgetHandle, ensurePermission } from './fsa.js';
+import { sshAvailable, serveAvailable, openSsh, findLocalRepo } from './remotefs.js';
 import { CliRepo } from './gitcli.js';
 import { openLocalSyncer } from './localsync.js';
 import { parseConflicts, applyChoices, resolveBlock, hasMarkers } from './conflict.js';
@@ -172,18 +172,25 @@ async function syncer() {
   if (S.fs.cli) return S.repo;
   if (S.syncRepo) return S.syncRepo;
   let err = '';
+  // 先請 serve.py 在常用的位置找(名稱相同、目前的 commit 也相同),找到就幫忙填好,按確定就好
+  const oid = (await S.repo.head()).oid; // 重新讀:可能剛在命令列 commit 過
+  const found = oid ? await busy('尋找這個資料夾在電腦上的位置…', () => findLocalRepo(S.name, oid)) || [] : [];
+  let value = found[0] || '';
   for (;;) {
+    const intro = found.length
+      ? `找到這個專案在 ${found[0]}${found.length > 1 ? `(另外也在:${found.slice(1).join('、')})` : ''}。確認沒錯就按「使用這個路徑」。`
+      : '瀏覽器看不到資料夾的實際位置，在常用的位置也沒找到。請填這個專案資料夾的完整路徑。';
     const ans = await askOp({
       title: '同步需要這個資料夾的路徑',
-      body: `${err ? err + '\n\n' : ''}瀏覽器看不到資料夾的實際位置,Fetch / Pull / Push 會由本機的 git 執行(沿用你電腦上的 SSH 金鑰 / 認證)。請填這個專案資料夾的完整路徑。`,
-      input: { label: '資料夾路徑', placeholder: 'D:\\webgit 或 /home/me/project' }, ok: '確定',
+      body: `${err ? err + '\n\n' : ''}${intro}\nFetch / Pull / Push 會由本機的 git 執行(沿用你電腦上的 SSH 金鑰 / 認證)。`,
+      input: { label: '資料夾路徑', placeholder: 'D:\\webgit 或 /home/me/project', value }, ok: found.length ? '使用這個路徑' : '確定',
     });
     if (!ans) return null;
     try {
       S.syncRepo = await openLocalSyncer(ans.input, await S.repo.head());
       try { localStorage.setItem(syncPathKey(), ans.input.trim()); } catch { /* 不能存就算了 */ }
       return S.syncRepo;
-    } catch (e) { err = e.message; }
+    } catch (e) { err = e.message; value = ans.input; }
   }
 }
 
@@ -200,6 +207,9 @@ async function pickFolder() {
 const sshRecent = () => { try { return JSON.parse(localStorage.getItem('webgit.ssh') || '[]'); } catch { return []; } };
 function rememberSsh(target) {
   try { localStorage.setItem('webgit.ssh', JSON.stringify([target, ...sshRecent().filter((t) => t !== target)].slice(0, 6))); } catch { /* 不能存就算了 */ }
+}
+function forgetSsh(target) {
+  try { localStorage.setItem('webgit.ssh', JSON.stringify(sshRecent().filter((t) => t !== target))); } catch { /* 不能存就算了 */ }
 }
 
 let sshPwTarget = null; // 密碼欄目前是給哪個位址用的
@@ -271,17 +281,21 @@ async function renderRecent() {
   const list = await recentHandles();
   const ssh = $('ssh-target').disabled ? [] : sshRecent();
   $('recent-wrap').hidden = !list.length && !ssh.length;
+  // 每一項右邊有 ×:從清單移除(不會動到資料夾或主機上的檔案)
+  const item = (open, label, forget) => h('span', { class: 'recent-item' }, open,
+    h('button', { class: 'recent-x', title: `從「最近開啟」移除 ${label}`, 'aria-label': `從最近開啟移除 ${label}`, onclick: async () => { await forget(); renderRecent(); } }, icon('x')));
   $('recent').replaceChildren(
     ...list.map(({ handle, hint, at }) => {
       // 同名的資料夾:附上 origin(owner/repo),沒有的話附上次開啟的時間
       const dup = list.filter((e) => e.handle.name === handle.name).length > 1;
       const sub = hint || (dup && at ? `上次 ${new Date(at).toLocaleString()}` : '');
-      return h('button', {
+      return item(h('button', {
+        class: 'recent-open',
         title: `重新開啟 ${handle.name}${sub ? `(${sub})` : ''}`,
         onclick: async () => { if (await ensurePermission(handle)) openWithFs(fsaFs(handle), handle.name, await rememberHandle(handle)); },
-      }, icon('clock'), handle.name, sub && h('span', { class: 'recent-hint' }, sub));
+      }, icon('clock'), handle.name, sub && h('span', { class: 'recent-hint' }, sub)), handle.name, () => forgetHandle(handle));
     }),
-    ...ssh.map((t) => h('button', { title: `透過 SSH 重新連線 ${t}`, onclick: () => { $('ssh-target').value = t; connectSsh(t); } }, icon('server'), t)),
+    ...ssh.map((t) => item(h('button', { class: 'recent-open', title: `透過 SSH 重新連線 ${t}`, onclick: () => { $('ssh-target').value = t; connectSsh(t); } }, icon('server'), t), t, () => forgetSsh(t))),
   );
 }
 
@@ -291,6 +305,7 @@ async function refresh() {
   if (!repo) return;
   await busy('掃描檔案…', async () => {
     S.head = await repo.head();
+    if (S.bridge) await repo.loadConfig(); // 命令列剛加了 remote:同步按鈕要跟著出現
     S.refs = await repo.listRefs();
     S.status = await repo.status();
     S.op = await repo.opState();
@@ -320,6 +335,7 @@ const curRef = () => (S.head.detached ? null : `refs/heads/${S.head.branch}`);
 function renderHeader() {
   const hd = S.head;
   $('cur-branch').textContent = hd.detached ? `(detached) ${hd.oid.slice(0, 7)}` : hd.branch;
+  $('cur-branch').parentElement.title = `目前所在的分支:${$('cur-branch').textContent}`; // 太長被截斷時,滑鼠移上去看全名
   $('head-oid').textContent = hd.oid ? hd.oid.slice(0, 7) : '尚無 commit';
   // 換了一個進行中的操作(或操作結束):commit 訊息換成它的預設訊息 / 清空
   const op = S.op;
@@ -337,7 +353,9 @@ function renderHeader() {
 /** ahead / behind 標記與 Fetch / Pull / Push 按鈕 */
 function renderSync() {
   const sy = S.sync, b = $('sync-badge');
-  $('sync-group').hidden = !sy && !S.bridge;
+  // 本機資料夾:專案沒有設定任何遠端(git remote)時,Fetch / Pull / Push 沒有對象,不顯示
+  const hasRemote = Object.keys(S.repo?.config || {}).some((k) => /^remote\..+\.url$/.test(k));
+  $('sync-group').hidden = !sy && !(S.bridge && hasRemote);
   b.hidden = !sy;
   if (!sy) { $('btn-push').disabled = $('btn-pull').disabled = false; return; }
   let text, cls = '', tip;
@@ -501,9 +519,12 @@ const AREA_TITLE = { staged: '已暫存:下次 commit 會包含', changes: '還�
 
 function fileLi(e) {
   const acts = [];
-  if (e.area === 'staged') acts.push(iconBtn('minus', '取消暫存', () => stageOne(e)));
-  else if (e.area === 'changes') {
+  if (e.area === 'staged') {
+    if (e.st === 'M' || e.st === 'D') acts.push(iconBtn('undo', '捨棄修改(暫存區和檔案都還原成上一個 commit 的內容)', () => discardStaged(e.path), 'danger'));
+    acts.push(iconBtn('minus', '取消暫存', () => stageOne(e)));
+  } else if (e.area === 'changes') {
     if (e.st === 'M' || e.st === 'D') acts.push(iconBtn('undo', '捨棄修改(還原成已暫存的內容)', () => discard(e.path), 'danger'));
+    if (e.st === 'U' && !e.path.endsWith('/')) acts.push(iconBtn('trash', '刪除這個新檔案', () => deleteNewFile(e.path), 'danger'));
     acts.push(iconBtn('plus', '暫存', () => stageOne(e)));
   }
   const li = h('li', { 'data-path': e.path, 'data-area': e.area, title: AREA_TITLE[e.area] },
@@ -590,9 +611,9 @@ async function renderCommitPane(oid) {
       h('span', { class: 'mono', title: c.oid }, c.oid.slice(0, 7)),
       c.parents.length > 1 && !stash && h('span', {}, 'merge')),
     h('div', { class: 'sel-actions' }, stash
-      ? [iconBtn('unarchive', '套用並刪除這個 stash(pop)', () => doStashApply(stash, true)),
-        iconBtn('trash', '刪除這個 stash', () => doStashDrop(stash), 'danger')]
-      : commitActions(c).map((a) => iconBtn(a.icon, a.label, a.run))));
+      ? [h('button', { class: 'small-btn', title: '套用並刪除這個 stash(pop)', onclick: () => doStashApply(stash, true) }, icon('unarchive'), '套用並刪除'),
+        h('button', { class: 'small-btn danger', title: '刪除這個 stash', onclick: () => doStashDrop(stash) }, icon('trash'), '刪除')]
+      : commitActions(c).map((a) => h('button', { class: 'small-btn', title: a.title || a.label, disabled: a.disabled, onclick: a.run }, icon(a.icon), a.short || a.label))));
   $('commit-form').hidden = true;
   $('files').replaceChildren(h('ul', { class: 'files' }, changes.length
     ? changes.map((ch) => fileLi({ area: 'commit', path: ch.path, st: ch.status }))
@@ -637,15 +658,40 @@ async function selectWip() {
 }
 
 /** 點 commit:選取並在歷史裡往下展開它的完整說明;再點一次同一個 = 收合 */
-async function selectCommit(oid) {
+async function selectCommit(oid, { keepDetail = false } = {}) {
   if (S.view?.kind === 'commit' && S.view.oid === oid) {
+    if (keepDetail) return;
     S.detailOpen = !S.detailOpen;
     placeDetail();
     return;
   }
   S.view = { kind: 'commit', oid };
-  S.detailOpen = true;
+  if (!keepDetail) S.detailOpen = true;
   await busy('讀取 commit…', renderSelection);
+}
+
+/**
+ * 歷史清單用鍵盤移動:↑ ↓ 換 commit(右邊的檔案與 diff 跟著換),Home / End 到第一 / 最後一筆;
+ * Enter / 空白鍵展開或收合說明(clickable 處理)。按住方向鍵時游標先走,停下來才讀 commit。
+ */
+let keySelTimer;
+function moveInHistory(e) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+  const cur = e.target.closest('.row[data-oid], #wip-row');
+  if (!cur || e.target !== cur) return;
+  const rows = [...document.querySelectorAll('#wip-row:not([hidden]), #log .row[data-oid]')];
+  const i = rows.indexOf(cur);
+  const j = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : i + (e.key === 'ArrowDown' ? 1 : -1);
+  const next = rows[Math.max(0, Math.min(rows.length - 1, j))];
+  e.preventDefault();
+  if (!next || next === cur) return;
+  next.focus({ preventScroll: true });
+  next.scrollIntoView({ block: 'nearest' });
+  clearTimeout(keySelTimer);
+  keySelTimer = setTimeout(() => {
+    if (document.activeElement !== next) return;
+    if (next.id === 'wip-row') selectWip(); else selectCommit(next.dataset.oid, { keepDetail: true });
+  }, 120);
 }
 
 // ---------- diff:同一份 WASM 結果,可切換「並排(左舊右新)」與「單欄」兩種顯示
@@ -727,14 +773,16 @@ function renderSplit(hk) {
   return tb;
 }
 
-function renderDiff({ path, st, d }) {
+function renderDiff(f) {
+  const { st, d } = f;
   const box = h('div', { class: 'diff-file' });
   if (d.binary) { box.append(h('div', { class: 'note' }, '二進位檔案，不顯示內容差異。')); return box; }
   if (!d.hunks.length) { box.append(h('div', { class: 'note' }, '內容相同，可能只有換行字元或檔案權限不同。')); return box; }
   if (diffMode === 'split') box.append(h('div', { class: 'split-head' }, h('span', {}, st === 'A' || st === 'U' ? '舊版(無)' : '舊版'), h('span', {}, st === 'D' ? '新版(已刪除)' : '新版')));
-  // 超大檔(例如 lock 檔)只畫前 MAX_DIFF_LINES 行,避免瀏覽器卡住
+  // 超大檔(例如 lock 檔)先畫前 MAX_DIFF_LINES 行,避免瀏覽器卡住;底下可以再多顯示或全部顯示
   const total = d.hunks.reduce((n, x) => n + x.lines.length, 0);
-  let budget = MAX_DIFF_LINES;
+  const limit = f.limit || MAX_DIFF_LINES;
+  let budget = limit;
   for (const hk of d.hunks) {
     if (budget <= 0) break;
     const part = hk.lines.length > budget ? { ...hk, lines: hk.lines.slice(0, budget) } : hk;
@@ -742,7 +790,14 @@ function renderDiff({ path, st, d }) {
     box.append(h('div', { class: 'hunk' }, hk.header));
     box.append(diffMode === 'split' ? renderSplit(part) : renderUnified(part));
   }
-  if (total > MAX_DIFF_LINES) box.append(h('div', { class: 'note' }, `差異太長，只顯示前 ${MAX_DIFF_LINES} 行(共 ${total} 行)。`));
+  if (total > limit) {
+    const more = (n) => () => { f.limit = n; box.replaceWith(renderDiff(f)); }; // 只重畫這個檔案,捲動位置不變
+    const fmt = (n) => n.toLocaleString('en-US');
+    box.append(h('div', { class: 'note diff-more' },
+      h('span', {}, `差異很長，目前顯示前 ${fmt(limit)} 行(共 ${fmt(total)} 行)。`),
+      total - limit > MAX_DIFF_LINES && h('button', { class: 'small-btn', type: 'button', onclick: more(limit + MAX_DIFF_LINES) }, `再顯示 ${fmt(MAX_DIFF_LINES)} 行`),
+      h('button', { class: 'small-btn', type: 'button', onclick: more(Infinity) }, `全部顯示(還有 ${fmt(total - limit)} 行)`)));
+  }
   return box;
 }
 
@@ -1268,6 +1323,12 @@ function relTime(t) {
 // ------------------------------------------------------------ 歷史裡往下展開的 commit 說明
 /** 在選取的 commit 下面插入完整訊息與操作按鈕;線圖的線穿過展開區,看起來是連續的 */
 function placeDetail() {
+  placeDetailRow();
+  // 中間已經展開完整說明與操作按鈕:左上只留一行標題,不重複顯示,檔案清單也不會被長說明擠下去
+  $('sel-head').classList.toggle('compact', !!$('log').querySelector('.row-detail'));
+}
+
+function placeDetailRow() {
   $('log').querySelector('.row-detail')?.remove();
   if (S.view?.kind !== 'commit' || !S.detailOpen) return;
   const row = $('log').querySelector(`.row[data-oid="${S.view.oid}"]`);
@@ -1639,6 +1700,19 @@ async function discard(path) {
   await actFiles([path], () => S.repo.discard([path]).then(() => true), `已捨棄 ${path} 的修改`);
 }
 
+/** 已暫存的修改直接捨棄(= git restore --staged --worktree):不用先取消暫存再捨棄 */
+async function discardStaged(path) {
+  const alsoChanged = S.status.unstaged.some((x) => x.path === path);
+  if (!(await confirmDanger(`捨棄 ${path} 的修改？`, `暫存區和檔案都會還原成上一個 commit 的內容${alsoChanged ? '(包括還沒暫存的修改)' : ''}，這個動作無法復原。`, '捨棄修改'))) return;
+  await actFiles([path], async () => { await S.repo.unstage([path]); await S.repo.discard([path]); return true; }, `已捨棄 ${path} 的修改`);
+}
+
+/** 未追蹤的新檔案:刪掉(git 沒有它的任何紀錄,刪了就找不回來) */
+async function deleteNewFile(path) {
+  if (!(await confirmDanger(`刪除 ${path}？`, '這個檔案還沒有被 git 追蹤，刪除後無法從 git 找回。', '刪除檔案'))) return;
+  await actFiles([path], () => S.fs.remove(path).then(() => true), `已刪除 ${path}`);
+}
+
 async function checkout(target) {
   const name = target.length === 40 ? target.slice(0, 7) : target;
   await act(async () => { await S.repo.checkout(target); return true; }, `已切換到 ${name}`);
@@ -1773,6 +1847,7 @@ $('log-filter').addEventListener('keydown', (e) => {
   else if (e.key === 'Escape' && $('log-filter').value) { e.preventDefault(); e.stopPropagation(); clearSearch(); }
 });
 clickable($('wip-row'), selectWip);
+$('timeline').addEventListener('keydown', moveInHistory);
 let scrollTimer;
 $('timeline').addEventListener('scroll', () => { clearTimeout(scrollTimer); scrollTimer = setTimeout(nearBottom, 80); }, { passive: true });
 // ------------------------------------------------------------ 版面:拖曳調整欄寬、收起歷史、摺疊分支、diff 放大

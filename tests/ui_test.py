@@ -524,7 +524,7 @@ def main():
         check("再點一次同一個 commit:收合說明", page.locator("#log .row-detail").count() == 0)
         page.dblclick("#gut-head")
         h2 = page.evaluate("document.getElementById('sel-head').getBoundingClientRect().height")
-        check("雙擊把手:說明區還原", h2 < h1 - 100, (h1, h2))
+        check("雙擊把手:說明區還原(不再是拖出來的高度)", h2 < h1 and page.evaluate("!document.getElementById('sel-head').classList.contains('sized') && !document.getElementById('sel-head').style.height"), (h1, h2))
         page.click("#wip-row"); idle()
         check("回到未提交的變更:沒有拖曳把手", not page.is_visible("#gut-head"))
 

@@ -96,6 +96,8 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
        ui_ssh_test.py   Playwright:從開始畫面輸入 SSH 位址連線、commit
        ssh_password_test.py 真的 ssh 到 WSL 的 sshd:密碼登入、自動設定金鑰、只收金鑰的主機
        search_fixture.mjs / ui_search_test.mjs / bench_search.mjs  搜尋整個歷史:fast-import 建大量 commit,和 git log 比對、計時
+       status_partial.mjs  暫存後只重算幾個檔案的 status,要和完整掃描逐項相同(WASM 與 SSH 遠端共用)
+       ui_ux_test.mjs      體驗改善:只重算暫存的檔案、全部暫存並 Commit、確認視窗、鍵盤移動、最近開啟、大 diff、窄視窗
 ```
 
 重新編譯 WASM:`sh build.sh`(需 `rustup target add wasm32-unknown-unknown`)
@@ -117,13 +119,13 @@ node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
 | `remote_git.mjs` / `remote_sync.mjs` | SSH 遠端模式;fetch / pull / push |
 | `local_sync.mjs` | 本機資料夾模式的 fetch / pull / push(路徑含空白、中文、單引號) |
 | `run_timeout.py` | serve.py 指令逾時後能重連 |
-| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs`、`ui_search_test.mjs` | Playwright 實際點畫面(`ui_recent_test`:同名資料夾的「最近開過」;`ui_search_test`:20,000 個 commit 的搜尋整個歷史、停止、清空) |
+| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs`、`ui_search_test.mjs`、`ui_ux_test.mjs` | Playwright 實際點畫面(`ui_recent_test`:同名資料夾的「最近開過」;`ui_search_test`:20,000 個 commit 的搜尋整個歷史、停止、清空;`ui_ux_test`:暫存只重算那幾個檔案、確認視窗、歷史用鍵盤移動等體驗改善) |
 | `bench_search.mjs [N] [--remote]` | 不在 npm test 裡:量搜尋整個歷史的時間(預設 20,000 個 commit) |
 | `ssh_password_test.py` | 真的 ssh 到 WSL 的 sshd(需要 openssh-server,會建立測試帳號 wgtest) |
 
 ## 限制(誠實說明)
 
-- **Fetch / Pull / Push**:SSH 遠端模式由遠端主機的 git 執行;**本機資料夾模式要用 `python serve.py` 開啟**,第一次按同步會問資料夾的完整路徑,之後由本機的 git 執行(認證用你電腦上現成的 SSH 金鑰 / credential helper)。電腦上沒有 git、或用 GitHub Pages 線上版時不能同步(瀏覽器直連 GitHub 會被 CORS 擋,設計見 docs/design-local-sync.md)。
+- **Fetch / Pull / Push**:SSH 遠端模式由遠端主機的 git 執行;**本機資料夾模式要用 `python serve.py` 開啟**,第一次按同步時 serve.py 會在常用位置找出資料夾的完整路徑(找不到再自己填),之後由本機的 git 執行(認證用你電腦上現成的 SSH 金鑰 / credential helper)。電腦上沒有 git、或用 GitHub Pages 線上版時不能同步(瀏覽器直連 GitHub 會被 CORS 擋,設計見 docs/design-local-sync.md)。
 - **指令逾時**:serve.py 執行的單一 git 指令超過 15 分鐘沒結束(例如網路卡住)會被中斷並提示,再按一次自動重連;可用環境變數 `WEBGIT_RUN_TIMEOUT`(秒)調整。
 - **本機資料夾只支援桌機版 Chromium 系瀏覽器**(Chrome / Edge / Brave / Opera)。手機與 Firefox / Safari 沒有資料夾讀寫 API(SSH 遠端不受限)。
 - **SSH 遠端**:主機要密碼時會跳出密碼欄,預設輸入一次後自動設定金鑰,之後免密碼;遠端需要 git 和一般的 Linux 指令(sh、head、cat)。
