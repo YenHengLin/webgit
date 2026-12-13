@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { CliRepo } from '../web/gitcli.js';
 import { startServe } from './remote_helper.mjs';
 import { searchFixture, searchQueries, expectedSearch, searchAll } from './search_fixture.mjs';
+import { partialStatusCases } from './status_partial.mjs';
 
 // Windows 用 WSL;Linux / macOS 直接用本機的 sh(serve.py 的 WEBGIT_SSH_CMD=local)
 const native = process.platform !== 'win32' && !process.env.WEBGIT_WSL;
@@ -262,6 +263,18 @@ try {
   check('第一個 commit', G('log --format=%s') === '第一個' && eq(porcelain(), []));
   check('log 空起點', eq(await repo.log([], 10), []));
   check('fsck', (() => { try { G('fsck --strict'); return true; } catch { return false; } })());
+
+  // ---------------------------------------------------------------- 只重算幾個檔案的 status
+  console.log('== 暫存 / 取消暫存後只重算那幾個檔案');
+  dir = `${root}/partial`;
+  sh(`mkdir -p '${dir}' && cd '${dir}' && git init -q -b main && echo 1 > first.txt && git add . && ${ENV} git commit -qm first`);
+  repo = await open(dir);
+  const q = (x) => `'${x.replace(/'/g, `'\\''`)}'`;
+  await partialStatusCases(repo, {
+    write: async (p, t) => sh(`cd '${dir}' && mkdir -p "$(dirname ${q(p)})" && printf %s ${q(Buffer.from(t).toString('base64'))} | base64 -d > ${q(p)}`),
+    remove: async (p) => sh(`cd '${dir}' && rm -f ${q(p)}`),
+    git: (args) => G(args.map(q).join(' ')),
+  }, check, 'SSH 遠端');
 
   // ---------------------------------------------------------------- 搜尋整個歷史
   console.log('== 搜尋整個歷史(5,000 個 commit,遠端 git log 搜尋)');

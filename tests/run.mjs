@@ -10,6 +10,7 @@ import { Repo } from '../web/git.js';
 import { nodeFs } from './nodefs.mjs';
 import { parseConflicts, applyChoices, conflictCount, hasMarkers } from '../web/conflict.js';
 import { searchFixture, searchQueries, expectedSearch, searchAll } from './search_fixture.mjs';
+import { partialStatusCases } from './status_partial.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const core = await loadCore(await fs.readFile(path.join(here, '../web/webgit_core.wasm')));
@@ -775,6 +776,83 @@ async function searchCases() {
   await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
+/**
+ * 檔案時間變了、內容沒變(格式化工具全部存檔、解壓、複製專案):
+ * 第一次掃描要讀內容比對,之後要像 git 一樣把 index 的時間更新回去,不再每次都重讀。
+ */
+async function statRefreshCases() {
+  console.log('\n== 檔案時間變了、內容沒變:index 的時間要更新回去');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webgit-stat-'));
+  git(dir, 'init', '-q', '-b', 'main'); git(dir, 'config', 'core.autocrlf', 'false');
+  const N = 60;
+  for (let i = 0; i < N; i++) await write(dir, `d${i % 4}/f${i}.txt`, `file ${i}\n`);
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'init');
+  let reads = 0;
+  const base = nodeFs(dir);
+  const counting = { ...base, read: (p) => { if (!p.startsWith('.git/') && !/(^|\/)\.git(ignore|attributes)$/.test(p)) reads++; return base.read(p); } };
+  const repo = await Repo.open(counting, core);
+  const old = new Date(Date.now() - 3600e3);
+  for (let i = 0; i < N; i++) await fs.utimes(path.join(dir, `d${i % 4}/f${i}.txt`), old, old);
+  reads = 0;
+  const s1 = await repo.status();
+  check('時間變了:第一次掃描讀內容比對,結果是沒有修改', s1.unstaged.length === 0 && reads === N, `reads=${reads} unstaged=${s1.unstaged.length}`);
+  reads = 0;
+  await repo.status();
+  check('第二次掃描:不用再讀任何檔案內容', reads === 0, `reads=${reads}`);
+  await compareStatus(dir, repo, '更新 index 時間之後');
+  check('更新後的 index git 讀得懂(git diff-files 沒有差異)', git(dir, 'diff-files', '--name-only') === '');
+  // 真的改了內容(大小不變、時間也設回舊的):不能因為更新過時間就看不到
+  await fs.writeFile(path.join(dir, 'd1/f1.txt'), 'FILE 1\n');
+  const t = new Date(Date.now() - 1800e3);
+  await fs.utimes(path.join(dir, 'd1/f1.txt'), t, t);
+  const s2 = await repo.status();
+  check('之後真的改內容:仍看得到修改', s2.unstaged.map((x) => x.path).join() === 'd1/f1.txt', JSON.stringify(s2.unstaged));
+  await compareStatus(dir, repo, '改內容之後');
+  // 剛剛才改的檔案(和寫 index 同一秒):不更新它的時間,避免同一秒內再改看不出來(git 的 racy 檢查)
+  await fs.writeFile(path.join(dir, 'd2/f2.txt'), 'file 2\n'); // 內容一樣、時間是現在
+  await repo.status();
+  const e = (await repo.readIndex()).entries.find((x) => x.path === 'd2/f2.txt');
+  check('剛剛才改過的檔案不更新時間(同一秒內再改還看得出來)', e.mtimeS !== Math.floor((await fs.stat(path.join(dir, 'd2/f2.txt'))).mtimeMs / 1000));
+  await fs.writeFile(path.join(dir, 'd2/f2.txt'), 'FILE 2\n');
+  check('同一秒內再改:看得到修改', (await repo.status()).unstaged.some((x) => x.path === 'd2/f2.txt'));
+  // 有其他 git 程序在寫 index(index.lock):不寫,也不報錯
+  await fs.writeFile(path.join(dir, '.git/index.lock'), '');
+  for (let i = 0; i < 4; i++) await fs.utimes(path.join(dir, `d3/f${i * 4 + 3}.txt`), old, old);
+  let err = null;
+  try { await repo.status(); } catch (x) { err = x; }
+  check('index.lock 存在:照樣回傳結果,不更新 index', !err, String(err));
+  await fs.rm(path.join(dir, '.git/index.lock'));
+  // 掃描途中 index 被改了(例如剛好按了暫存):不能用掃描開始時讀到的舊 index 蓋回去
+  await write(dir, 'added-midway.txt', 'x\n');
+  const older = new Date(Date.now() - 7200e3);
+  for (let i = 0; i < N; i++) await fs.utimes(path.join(dir, `d${i % 4}/f${i}.txt`), older, older);
+  let hooked = false;
+  const racing = { ...base, read: (p) => { if (!hooked && p.startsWith('d3/')) { hooked = true; git(dir, 'add', 'added-midway.txt'); } return base.read(p); } };
+  const repo2 = await Repo.open(racing, core);
+  await repo2.status();
+  check('掃描途中有人暫存了檔案:沒有被蓋掉', hooked && git(dir, 'diff', '--cached', '--name-only').split('\n').includes('added-midway.txt'), git(dir, 'diff', '--cached', '--name-only'));
+  repo2.close();
+  repo.close();
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+async function partialCases() {
+  console.log('\n== 暫存 / 取消暫存後只重算那幾個檔案');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webgit-partial-'));
+  git(dir, 'init', '-q', '-b', 'main'); git(dir, 'config', 'core.autocrlf', 'false');
+  await write(dir, 'first.txt', '1\n'); git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'first');
+  const repo = await Repo.open(nodeFs(dir), core);
+  await partialStatusCases(repo, {
+    write: (p, t) => write(dir, p, t),
+    remove: (p) => fs.rm(path.join(dir, p)),
+    git: (args) => git(dir, ...args),
+  }, check, 'WASM');
+  repo.close();
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+await statRefreshCases();
+await partialCases();
 await scenario(false);
 await scenario(true);
 await edgeCases();

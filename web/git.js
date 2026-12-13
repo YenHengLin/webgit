@@ -449,7 +449,7 @@ export class Repo {
   async readIndex() {
     const b = await this.fs.read('.git/index');
     if (!b) return { version: 2, entries: [], unsupported: [] };
-    return this.core.parseIndex(b);
+    return { ...this.core.parseIndex(b), checksum: b.slice(-20).join() };
   }
 
   async writeIndex(entries) {
@@ -476,7 +476,7 @@ export class Repo {
     const walk = async (dir) => {
       const prefix = dir ? dir + '/' : '';
       await add(prefix + '.gitignore', dir);
-      for (const e of await this.fs.list(dir)) {
+      for (const e of await this.fs.list(dir, { stat: true })) {
         if (files.size >= cap) return;
         const p = prefix + e.name;
         if (e.kind === 'dir') {
@@ -519,6 +519,8 @@ export class Repo {
     const gitlinks = new Set([...index].filter(([, e]) => e.mode === GITLINK).map(([p]) => p));
     const work = await this.walkWorktree(tracked, gitlinks);
     const unstaged = [];
+    const fresh = new Map(); // 內容沒變、只有時間變了的檔案:更新 index 裡的時間(= git status 的 refresh)
+    const racy = Date.now() - 2000; // 剛改過的檔案不更新,否則同一秒內再改、大小又一樣時會看不出來
     for (const [path, e] of index) {
       // submodule 的內容不在本 repo 物件庫內,不比對工作區(與 git status 預設的 ignore=none 不同,但不會誤報/誤刪)
       if (e.mode === GITLINK) continue;
@@ -528,9 +530,79 @@ export class Repo {
       if (st && !modeChanged && st.size === e.size && Math.floor(st.mtimeMs / 1000) === e.mtimeS) continue; // stat 沒變,視為未修改
       const oid = await this.hashWork(path, st, e.oid);
       if (oid !== e.oid || modeChanged) unstaged.push({ path, status: 'M', oldOid: e.oid });
+      else if (st && st.mtimeMs < racy) fresh.set(path, st);
     }
+    if (fresh.size) await this.refreshIndexStat(idx, fresh);
     const untracked = [...work.keys()].filter((p) => !index.has(p) && !conflicts.has(p)).sort();
     return { head, staged, unstaged: unstaged.sort(byPath), untracked, conflicts: [...conflicts].sort() };
+  }
+
+  /**
+   * 只看這幾個檔案的 status(暫存、取消暫存、捨棄之後用,不用掃整個工作目錄);
+   * 回傳格式同 status(),用 mergeStatus() 併回完整的結果。
+   */
+  async statusPaths(paths) {
+    const want = new Set(paths);
+    const head = await this.head();
+    const headFiles = head.oid ? await this.flattenTree((await this.readCommit(head.oid)).tree) : new Map();
+    const idx = await this.readIndex();
+    await this.loadAttributes(idx.entries);
+    const index = new Map();
+    const conflicts = new Set();
+    for (const e of idx.entries) {
+      if (!want.has(e.path)) continue;
+      if (e.stage !== 0) conflicts.add(e.path);
+      else index.set(e.path, e);
+    }
+    const sub = (m) => new Map([...m].filter(([p]) => want.has(p) && !conflicts.has(p)));
+    const staged = diffMaps(sub(headFiles), new Map([...index].map(([p, e]) => [p, { oid: e.oid, mode: modeStr(e.mode) }])));
+    const unstaged = [], untracked = [];
+    let ignore = null;
+    for (const path of [...want].sort()) {
+      if (conflicts.has(path)) continue;
+      const e = index.get(path);
+      if (path.endsWith('/')) { if ((await this.fs.list(path.slice(0, -1))).length) untracked.push(path); continue; } // 未追蹤的巢狀 repo
+      const st = await this.fs.stat(path);
+      if (!e) {
+        if (!st) continue;
+        ignore ||= await this.loadIgnoreRules();
+        if (!(await this.ignoredPath(ignore, path))) untracked.push(path);
+        continue;
+      }
+      if (e.mode === GITLINK) continue;
+      if (!st) { unstaged.push({ path, status: 'D', oldOid: e.oid }); continue; }
+      const modeChanged = this.workMode(st, e.mode) !== e.mode;
+      if (!modeChanged && st.size === e.size && Math.floor(st.mtimeMs / 1000) === e.mtimeS) continue;
+      const oid = await this.hashWork(path, st, e.oid);
+      if (oid !== e.oid || modeChanged) unstaged.push({ path, status: 'M', oldOid: e.oid });
+    }
+    return { head, staged, unstaged, untracked, conflicts: [...conflicts].sort() };
+  }
+
+  /** 未追蹤的檔案是否被忽略:沿路讀各層的 .gitignore(和 walkWorktree 的順序相同),上層資料夾被忽略也算 */
+  async ignoredPath(ig, path) {
+    ig.loaded ||= new Set();
+    const parts = path.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join('/');
+      if (!ig.loaded.has(dir)) { ig.loaded.add(dir); await ig.add((dir ? dir + '/' : '') + '.gitignore', dir); }
+      if (isIgnored(ig.rules, parts.slice(0, i + 1).join('/'), i < parts.length - 1)) return true;
+    }
+    return false;
+  }
+
+  /** 把 index 裡這些檔案的時間與大小更新成工作檔的;寫不了(index.lock、不支援的擴充)就算了,下次再比對內容 */
+  async refreshIndexStat(idx, fresh) {
+    if (idx.unsupported.length || !idx.checksum || (await this.fs.stat('.git/index.lock'))) return;
+    // 掃描途中 index 被改過(例如剛暫存了檔案):不能用舊的內容蓋回去
+    if ((await this.fs.read('.git/index'))?.slice(-20).join() !== idx.checksum) return;
+    const entries = idx.entries.map((e) => {
+      const st = e.stage === 0 && fresh.get(e.path);
+      if (!st) return e;
+      const s = Math.floor(st.mtimeMs / 1000), ns = Math.floor((st.mtimeMs % 1000) * 1e6);
+      return { ...e, ctimeS: s, ctimeNs: ns, mtimeS: s, mtimeNs: ns, size: st.size };
+    });
+    try { await this.fs.write('.git/index', this.core.buildIndex(entries)); } catch { /* 唯讀或被占用:下次再比對內容 */ }
   }
 
   async indexEntryFor(path, oid, mode = 0o100644) {
@@ -1377,6 +1449,19 @@ function hasTrackedUnder(tracked, dir) {
   const pre = dir + '/';
   for (const p of tracked) if (p.startsWith(pre)) return true;
   return false;
+}
+
+/** 把 statusPaths(paths) 的結果併回完整的 status:這些檔案的舊紀錄換成新的 */
+export function mergeStatus(full, part, paths) {
+  const ps = new Set(paths);
+  const keep = (list) => list.filter((x) => !ps.has(typeof x === 'string' ? x : x.path));
+  return {
+    head: part.head,
+    staged: [...keep(full.staged), ...part.staged].sort(byPath),
+    unstaged: [...keep(full.unstaged), ...part.unstaged].sort(byPath),
+    untracked: [...keep(full.untracked), ...part.untracked].sort(),
+    conflicts: [...keep(full.conflicts), ...part.conflicts].sort(),
+  };
 }
 
 export function diffMaps(before, after) {

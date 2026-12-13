@@ -55,11 +55,19 @@ export function fsaFs(root) {
       // 刪掉的資料夾不能再用舊的 handle,否則之後重建同名資料夾時會寫到已刪除的位置
       for (const k of [...dirCache.keys()]) if (k === path || k.startsWith(path + '/')) dirCache.delete(k);
     },
-    async list(path) {
+    /** opts.stat:檔案順便帶回 {size, mtimeMs}(同一層的檔案一起取,比掃描時一個一個 stat 快很多) */
+    async list(path, opts = {}) {
       const h = await dir(path);
       if (!h) return [];
       const out = [];
-      for await (const [name, e] of h.entries()) out.push({ name, kind: e.kind === 'directory' ? 'dir' : 'file' });
+      for await (const [name, e] of h.entries()) out.push({ name, kind: e.kind === 'directory' ? 'dir' : 'file', handle: e });
+      if (opts.stat) {
+        await Promise.all(out.map(async (x) => {
+          if (x.kind !== 'file') return;
+          try { const f = await x.handle.getFile(); x.stat = { size: f.size, mtimeMs: f.lastModified }; } catch { /* 剛被刪掉:之後再 stat */ }
+        }));
+      }
+      for (const x of out) delete x.handle;
       return out;
     },
     async stat(path) {

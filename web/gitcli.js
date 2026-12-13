@@ -285,8 +285,9 @@ export class CliRepo {
   }
 
   // ------------------------------------------------------------ 狀態
-  async status() {
-    const r = await this.git(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=dirty'], { what: '讀取狀態' });
+  async status(paths = null) {
+    const spec = paths ? ['--', ...paths.map((p) => p.replace(/\/$/, ''))] : [];
+    const r = await this.git([...(paths ? ['--literal-pathspecs'] : []), 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=dirty', ...spec], { what: '讀取狀態' });
     const t = r.text().split('\0');
     const head = { ref: null, branch: null, detached: true, oid: null };
     const staged = [], unstaged = [], untracked = [], conflicts = [];
@@ -314,6 +315,12 @@ export class CliRepo {
       if (y !== '.' && mI !== '160000') unstaged.push({ path, status: st1(y), oldOid: hI });
     }
     return { head, staged: staged.sort(byPath), unstaged: unstaged.sort(byPath), untracked: untracked.sort(), conflicts: conflicts.sort() };
+  }
+
+  /** 只看這幾個檔案的 status(暫存、取消暫存、捨棄之後用);用 mergeStatus() 併回完整的結果 */
+  async statusPaths(paths) {
+    if (!paths.length) return { head: await this.head(), staged: [], unstaged: [], untracked: [], conflicts: [] };
+    return this.status(paths);
   }
 
   // ------------------------------------------------------------ 暫存 / 還原
