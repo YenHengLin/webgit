@@ -558,13 +558,25 @@ export class CliRepo {
     return { upstream, branch: head.branch, ahead, behind, gone: false };
   }
 
-  /** git fetch --prune(預設 remote;沒有 upstream 時抓全部) */
+  /**
+   * git fetch --prune <remote>:只抓一個 remote,和不帶參數的 git fetch 一樣。
+   * 用目前分支 upstream 所在的 remote;沒有 upstream 時用 origin(沒有 origin 就第一個),和 push 預設的對象相同。
+   * 不用 --all:專案加了別的專案 / 別人 fork 當 remote 時(Gitea 常見),會把它們的分支全部抓進來。
+   */
   async fetch() {
-    if (!(await this.remotes()).length) throw new GitError(explainRemote('No remote repository specified', '抓取'));
-    const r = await this.git(['fetch', '--prune', '--all'], { check: false });
+    const rs = await this.remotes();
+    if (!rs.length) throw new GitError(explainRemote('No remote repository specified', '抓取'));
+    const head = await this.head();
+    let remote = null;
+    if (!head.detached) {
+      const c = await this.git(['config', '--get', `branch.${head.branch}.remote`], { check: false });
+      remote = c.code ? null : c.text().trim();
+    }
+    if (!remote || remote === '.' || !rs.includes(remote)) remote = rs.includes('origin') ? 'origin' : rs[0];
+    const r = await this.git(['fetch', '--prune', remote], { check: false });
     if (r.code) throw new GitError(explainRemote(r.err, '抓取'));
     this.commits.clear();
-    return { type: 'fetched' };
+    return { type: 'fetched', remote };
   }
 
   /**

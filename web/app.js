@@ -1563,12 +1563,13 @@ async function doRebase(r) {
 async function doFetch() {
   const sr = await syncer();
   if (!sr) return;
-  await busy('Fetch 中…', () => sr.fetch());
+  const f = await busy('Fetch 中…', () => sr.fetch());
   S.view = S.view?.kind === 'wip' ? S.view : null;
   await refresh();
-  const sy = S.sync;
+  const sy = S.sync, from = f?.remote ? `(${f.remote})` : '';
   S.opSeq = (S.opSeq || 0) + 1;
-  if (sy?.upstream && !sy.gone) toast(sy.behind ? `Fetch 完成:遠端有 ${sy.behind} 個新的 commit,可以按 Pull。` : 'Fetch 完成:遠端沒有新的 commit。', 'ok');
+  if (sy?.upstream && !sy.gone) toast(sy.behind ? `Fetch 完成${from}:遠端有 ${sy.behind} 個新的 commit,可以按 Pull。` : `Fetch 完成${from}:遠端沒有新的 commit。`, 'ok');
+  else if (f) toast(`Fetch 完成${from}。`, 'ok');
 }
 
 async function doPull() {

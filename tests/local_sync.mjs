@@ -77,6 +77,30 @@ try {
   check('WASM 狀態乾淨(index 讀得懂 git 寫的)', !st.staged.length && !st.unstaged.length && !st.untracked.length, JSON.stringify(st));
   check('工作目錄有新檔案', (await fs.readFile(`${me}/p1.txt`, 'utf8')) === 'p1\n');
 
+  console.log('== 有多個 remote:Fetch 只抓目前分支的 upstream 所在的 remote');
+  // 例如 Gitea 上把別的專案 / 別人的 fork 加成 remote:按 Fetch 不該把它們的分支都抓進來(= 不帶參數的 git fetch)
+  const lib = `${root}/lib.git`, libw = `${root}/libw`;
+  sh(`git init -q --bare -b main '${lib}' && git init -q -b main '${libw}'`);
+  commit(libw, 'l.txt', 'l', 'lib'); G(libw, 'branch lib-feature');
+  G(libw, `push -q '${lib}' main lib-feature`);
+  G(me, `remote add lib '${lib}'`);
+  G(peer, 'pull -q --no-rebase'); commit(peer, 'p2.txt', 'p2', 'peer 2'); G(peer, 'push -q');
+  await sync.fetch();
+  const refs = G(me, 'for-each-ref --format="%(refname)" refs/remotes');
+  check('沒有抓別的 remote 的分支', !/refs\/remotes\/lib\//.test(refs), refs);
+  check('upstream 的 remote 有抓到新 commit', (await sync.syncInfo()).behind === 1);
+  G(me, 'checkout -qb nou'); // 沒有 upstream 的分支:抓 origin(和 push 預設的對象一樣)
+  G(peer, 'pull -q --no-rebase'); commit(peer, 'p3.txt', 'p3', 'peer 3'); G(peer, 'push -q');
+  await sync.fetch();
+  check('沒有 upstream:抓 origin、不抓別的', G(me, 'rev-parse origin/main') === G(bare, 'rev-parse main') && !/refs\/remotes\/lib\//.test(G(me, 'for-each-ref --format="%(refname)" refs/remotes')));
+  G(me, 'checkout -q main'); G(me, 'branch -qD nou');
+  G(me, 'fetch -q lib'); G(me, 'branch -q --set-upstream-to=lib/main'); G(me, 'update-ref -d refs/remotes/lib/lib-feature');
+  G(libw, 'branch lib-2'); G(libw, `push -q '${lib}' lib-2`);
+  await sync.fetch();
+  check('upstream 在別的 remote:抓那個 remote', /refs\/remotes\/lib\/lib-2/.test(G(me, 'for-each-ref --format="%(refname)" refs/remotes')));
+  G(me, 'branch -q --set-upstream-to=origin/main'); G(me, 'remote remove lib');
+  await sync.pull();
+
   console.log('== 路徑含空白與中文、單引號');
   const odd = `${root}/我的 專案's dir`;
   sh(`git clone -q '${bare}' "${odd}" 2>/dev/null`);

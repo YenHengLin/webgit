@@ -111,16 +111,20 @@ try {
 
   console.log('== 遠端出錯');
   G(me, 'checkout -q main');
-  G(me, `remote add broken '${root}/nope.git'`);
+  // Fetch 只抓目前分支 upstream 的 remote(origin),所以暫時把 origin 指到壞掉的位置
+  const originUrl = G(me, 'remote get-url origin');
+  G(me, `remote set-url origin '${root}/nope.git'`);
   check('fetch 找不到遠端 repo:有說明', await throws(() => repo.fetch(), /找不到遠端儲存庫|連不到遠端/));
-  G(me, 'remote remove broken');
-  G(me, "remote add web 'https://127.0.0.1:9/x.git'");
+  G(me, "remote set-url origin 'https://127.0.0.1:9/x.git'");
   check('連不到的網址:說明網路問題', await throws(() => repo.fetch(), /連不到遠端/));
-  G(me, 'remote remove web');
   // 認證失敗:ssh 要金鑰但沒有 → BatchMode 不會卡住
-  G(me, "remote add sshbad 'ssh://nobody@127.0.0.1:9/x.git'");
+  G(me, "remote set-url origin 'ssh://nobody@127.0.0.1:9/x.git'");
   check('ssh 連不上:不會卡住並說明', await throws(() => repo.fetch(), /連不到遠端|需要認證/));
-  G(me, 'remote remove sshbad');
+  G(me, `remote set-url origin '${originUrl}'`);
+  // 別的 remote 壞掉不影響 Fetch(以前用 --all 會連帶失敗)
+  G(me, `remote add broken '${root}/nope.git'`);
+  check('別的 remote 壞掉:Fetch 照樣成功', !(await throws(() => repo.fetch(), /./)));
+  G(me, 'remote remove broken');
   // 遠端 hook 拒絕
   sh(`printf '#!/bin/sh\\necho "no pushing today" >&2\\nexit 1\\n' > '${bare}/hooks/pre-receive' && chmod +x '${bare}/hooks/pre-receive'`);
   commit(me, 'h.txt', 'h', 'hook me');
