@@ -201,6 +201,15 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-repos" aria-labelledby="repos-title">
+    <form method="dialog">
+      <h2 id="repos-title">這不是 git 專案的最上層</h2>
+      <p id="repos-body" class="op-body"></p>
+      <ul id="repos-list" class="repos-list" aria-label="找到的 git 專案"></ul>
+      <div class="dlg-row"><button value="cancel" class="ghost">取消</button><button id="repos-other" value="pick" class="ghost-btn">選別的資料夾</button></div>
+    </form>
+  </dialog>
+
   <div id="menu" class="ctx-menu" role="menu" hidden></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 

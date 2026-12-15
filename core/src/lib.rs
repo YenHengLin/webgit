@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 thread_local! {
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static PACKS: RefCell<HashMap<i32, pack::Pack>> = RefCell::new(HashMap::new());
+    static PACKS: RefCell<HashMap<i32, pack::PackIndex>> = RefCell::new(HashMap::new());
     static NEXT_PACK: RefCell<i32> = const { RefCell::new(1) };
 }
 
@@ -161,12 +161,12 @@ pub unsafe extern "C" fn build_tree(ptr: *const u8, len: usize) -> i32 {
 
 // ---------------------------------------------------------------- packfile
 
-/// 載入 pack(取得 pack 與 idx 兩塊記憶體的所有權)。回傳 handle(>0)。
+/// 載入 pack 的 idx(取得 idx 記憶體的所有權);pack_size 是 .pack 檔的大小。回傳 handle(>0)。
+/// .pack 本身不進 WASM:JS 依 pack_locate 給的範圍讀出那一段,再交給 pack_entry 解析。
 #[no_mangle]
-pub unsafe extern "C" fn pack_open(pack_ptr: *mut u8, pack_len: usize, idx_ptr: *mut u8, idx_len: usize) -> i32 {
-    let pack_bytes = take_input(pack_ptr, pack_len);
+pub unsafe extern "C" fn pack_open(idx_ptr: *mut u8, idx_len: usize, pack_size: f64) -> i32 {
     let idx_bytes = take_input(idx_ptr, idx_len);
-    match pack::Pack::new(pack_bytes, idx_bytes) {
+    match pack::PackIndex::new(idx_bytes, pack_size as u64) {
         Ok(p) => {
             let h = NEXT_PACK.with(|n| {
                 let mut n = n.borrow_mut();
@@ -190,25 +190,18 @@ pub extern "C" fn pack_close(handle: i32) {
     PACKS.with(|ps| ps.borrow_mut().remove(&handle));
 }
 
-/// 在 pack 中找物件(oid 為 40 hex)。回傳 1 找到(result = 類型碼 + 內容),0 沒有,-1 錯誤
-#[no_mangle]
-pub unsafe extern "C" fn pack_get(handle: i32, oid_ptr: *const u8, oid_len: usize) -> i32 {
-    let oid = match std::str::from_utf8(input(oid_ptr, oid_len)) {
-        Ok(s) => s.to_string(),
-        Err(_) => return finish(Err("oid 不是 UTF-8".into())),
-    };
-    let r = PACKS.with(|ps| {
-        let mut ps = ps.borrow_mut();
-        match ps.get_mut(&handle) {
-            Some(p) => p.get_hex(&oid),
-            None => Err(format!("pack handle {handle} 不存在")),
-        }
-    });
+fn with_pack<T>(handle: i32, f: impl FnOnce(&pack::PackIndex) -> Result<T, String>) -> Result<T, String> {
+    PACKS.with(|ps| match ps.borrow().get(&handle) {
+        Some(p) => f(p),
+        None => Err(format!("pack handle {handle} 不存在")),
+    })
+}
+
+fn range_result(r: Result<Option<(u64, u64)>, String>) -> i32 {
     match r {
-        Ok(Some((kind, data))) => {
-            let mut out = Vec::with_capacity(data.len() + 1);
-            out.push(kind);
-            out.extend_from_slice(&data);
+        Ok(Some((off, end))) => {
+            let mut out = off.to_le_bytes().to_vec();
+            out.extend_from_slice(&end.to_le_bytes());
             set_result(out);
             1
         }
@@ -220,16 +213,81 @@ pub unsafe extern "C" fn pack_get(handle: i32, oid_ptr: *const u8, oid_len: usiz
     }
 }
 
+/// 找物件(oid 為 40 hex)。回傳 1 找到(result = off u64 LE + end u64 LE),0 沒有,-1 錯誤
+#[no_mangle]
+pub unsafe extern "C" fn pack_locate(handle: i32, oid_ptr: *const u8, oid_len: usize) -> i32 {
+    let oid = match std::str::from_utf8(input(oid_ptr, oid_len)) {
+        Ok(s) => s.to_string(),
+        Err(_) => return finish(Err("oid 不是 UTF-8".into())),
+    };
+    range_result(with_pack(handle, |p| p.locate_hex(&oid)))
+}
+
+/// 位置 off 的物件的結尾(給 OFS_DELTA 的基底用)。回傳 1(result 同 pack_locate),0 不是物件開頭
+#[no_mangle]
+pub extern "C" fn pack_end(handle: i32, off: f64) -> i32 {
+    let off = off as u64;
+    range_result(with_pack(handle, |p| Ok(p.end_of(off).map(|e| (off, e)))))
+}
+
+/// 解析 pack 裡位置 off 的物件(輸入 = 從 off 到物件結尾的資料)。
+/// result:類型碼 1~4 + 內容;6 + 基底位置 u64 LE + delta;7 + 基底 oid(20 bytes)+ delta
+#[no_mangle]
+pub unsafe extern "C" fn pack_entry(ptr: *const u8, len: usize, off: f64) -> i32 {
+    finish(pack::parse_entry(input(ptr, len), off as u64).map(|e| match e {
+        pack::Entry::Full(kind, data) => {
+            let mut out = Vec::with_capacity(data.len() + 1);
+            out.push(kind);
+            out.extend_from_slice(&data);
+            out
+        }
+        pack::Entry::OfsDelta(base, delta) => {
+            let mut out = Vec::with_capacity(delta.len() + 9);
+            out.push(6);
+            out.extend_from_slice(&base.to_le_bytes());
+            out.extend_from_slice(&delta);
+            out
+        }
+        pack::Entry::RefDelta(oid, delta) => {
+            let mut out = Vec::with_capacity(delta.len() + 21);
+            out.push(7);
+            out.extend_from_slice(&oid);
+            out.extend_from_slice(&delta);
+            out
+        }
+    }))
+}
+
+/// 套用 delta。輸入 = 基底長度 u32 LE + 基底 + delta
+#[no_mangle]
+pub unsafe extern "C" fn delta_apply(ptr: *const u8, len: usize) -> i32 {
+    let d = input(ptr, len);
+    if d.len() < 4 {
+        return finish(Err("delta 輸入不完整".into()));
+    }
+    let n = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize;
+    match d.get(4..4 + n) {
+        Some(base) => finish(pack::apply_delta(base, &d[4 + n..])),
+        None => finish(Err("delta 輸入不完整".into())),
+    }
+}
+
 /// 列出 pack 內所有 oid(以 '\n' 分隔),用於縮寫 oid 解析。
 #[no_mangle]
 pub extern "C" fn pack_list(handle: i32) -> i32 {
-    let r = PACKS.with(|ps| {
-        ps.borrow()
-            .get(&handle)
-            .map(|p| p.list_hex().join("\n").into_bytes())
-            .ok_or_else(|| format!("pack handle {handle} 不存在"))
-    });
-    finish(r)
+    finish(with_pack(handle, |p| Ok(p.list_hex().join("\n").into_bytes())))
+}
+
+/// pack 裡有幾個物件
+#[no_mangle]
+pub extern "C" fn pack_count(handle: i32) -> i32 {
+    with_pack(handle, |p| Ok(p.count() as i32)).unwrap_or(-1)
+}
+
+/// 放掉上一次的輸出(很大的物件讀完後不要一直佔著 WASM 記憶體)
+#[no_mangle]
+pub extern "C" fn result_clear() {
+    set_result(Vec::new());
 }
 
 // ---------------------------------------------------------------- index

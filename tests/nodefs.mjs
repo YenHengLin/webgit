@@ -14,6 +14,15 @@ export function nodeFs(root) {
         return es.map((e) => ({ name: e.name, kind: e.isDirectory() ? 'dir' : 'file' }));
       } catch { return []; }
     },
+    async readRange(p, start, end) {
+      let fh;
+      try {
+        fh = await fs.open(abs(p), 'r');
+        const buf = new Uint8Array(end - start);
+        const { bytesRead } = await fh.read(buf, 0, buf.length, start);
+        return bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
+      } catch { return null; } finally { await fh?.close(); }
+    },
     async stat(p) {
       try { const s = await fs.stat(abs(p)); return s.isFile() ? { size: s.size, mtimeMs: s.mtimeMs } : null; } catch { return null; }
     },

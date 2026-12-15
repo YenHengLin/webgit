@@ -2,8 +2,13 @@
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+/**
+ * bytes:wasm 檔內容,或已編譯好的 WebAssembly.Module(重建 instance 用:WASM 記憶體只會變大不會縮,
+ * 換專案時丟掉舊的 instance、用同一個 Module 建新的,記憶體才會真的還回去)
+ */
 export async function loadCore(bytes) {
-  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const module = bytes instanceof WebAssembly.Module ? bytes : await WebAssembly.compile(bytes);
+  const instance = await WebAssembly.instantiate(module, {});
   const ex = instance.exports;
 
   const put = (u8) => {
@@ -24,9 +29,13 @@ export async function loadCore(bytes) {
       return { rc, out: result() };
     } finally {
       ex.dealloc(p, u8.length);
+      if (ex.result_len() > BIG) ex.result_clear();
     }
   }
   const json = (r) => JSON.parse(dec.decode(r.out));
+  const BIG = 1 << 20; // 超過 1 MB 的輸出取回後就放掉,不要一直佔著 WASM 記憶體
+  const range = (u8) => { const dv = new DataView(u8.buffer, u8.byteOffset, 16); return { off: Number(dv.getBigUint64(0, true)), end: Number(dv.getBigUint64(8, true)) }; };
+  const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
   const text = (r) => dec.decode(r.out);
 
   const KIND = { commit: 1, tree: 2, blob: 3, tag: 4 };
@@ -85,24 +94,62 @@ export async function loadCore(bytes) {
         ex.dealloc(p, buf.length);
       }
     },
-    // pack:pack 與 idx 的記憶體所有權交給 wasm,不用 dealloc
-    packOpen(pack, idx) {
-      const pp = put(pack), ip = put(idx);
-      const h = ex.pack_open(pp, pack.length, ip, idx.length);
+    // pack:只有 idx 放進 WASM(所有權交給 wasm,不用 dealloc);.pack 由 JS 依需要讀出一段一段(見 pack.js)
+    packOpen(idx, packSize) {
+      const ip = put(idx);
+      const h = ex.pack_open(ip, idx.length, packSize);
       if (h < 0) fail();
       return h;
     },
-    packGet(h, oid) {
-      const r = run(ex.pack_get, oid, h);
-      if (r.rc === 0) return null;
-      return { type: KIND_NAME[r.out[0]], data: r.out.subarray(1) };
+    /** oid → {off, end}(物件在 .pack 裡的範圍)或 null */
+    packLocate(h, oid) {
+      const r = run(ex.pack_locate, oid, h);
+      return r.rc === 1 ? range(r.out) : null;
+    },
+    /** 位置 off 的物件的範圍 {off, end};off 不是物件開頭時 null */
+    packEnd(h, off) {
+      const rc = ex.pack_end(h, off);
+      if (rc < 0) fail();
+      return rc === 1 ? range(result()) : null;
+    },
+    /** 解析 .pack 裡位置 off 的物件:{type, data} 或 {delta, baseOff} 或 {delta, baseOid} */
+    packEntry(bytes, off) {
+      const p = put(bytes);
+      let out;
+      try {
+        if (ex.pack_entry(p, bytes.length, off) < 0) fail();
+        out = result();
+      } finally {
+        ex.dealloc(p, bytes.length);
+        if (out && out.length > BIG) ex.result_clear();
+      }
+      const k = out[0];
+      if (k >= 1 && k <= 4) return { type: KIND_NAME[k], data: out.subarray(1) };
+      if (k === 6) return { baseOff: Number(new DataView(out.buffer, out.byteOffset + 1, 8).getBigUint64(0, true)), delta: out.subarray(9) };
+      return { baseOid: hex(out.subarray(1, 21)), delta: out.subarray(21) };
+    },
+    applyDelta(base, delta) {
+      const buf = new Uint8Array(4 + base.length + delta.length);
+      new DataView(buf.buffer).setUint32(0, base.length, true);
+      buf.set(base, 4);
+      buf.set(delta, 4 + base.length);
+      const p = put(buf);
+      try {
+        if (ex.delta_apply(p, buf.length) < 0) fail();
+        return result();
+      } finally {
+        ex.dealloc(p, buf.length);
+        if (ex.result_len() > BIG) ex.result_clear();
+      }
     },
     packList(h) {
       if (ex.pack_list(h) < 0) fail();
       const s = dec.decode(result());
       return s ? s.split('\n') : [];
     },
+    packCount: (h) => ex.pack_count(h),
     packClose: (h) => ex.pack_close(h),
     memoryBytes: () => ex.memory.buffer.byteLength,
+    module,
   };
 }

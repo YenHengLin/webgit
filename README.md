@@ -50,6 +50,7 @@ SSH mode needs `serve.py`.
 - **Stash**:把修改先收起來(可含新檔案),之後套用 / 套用並刪除
 - **解衝突**:合併、rebase、cherry-pick 遇到衝突時逐處選擇要哪一邊,可繼續 / 略過 / 放棄
 
+- **大型專案**:`.pack` 只讀需要的部分,2.6 GB 的 pack 不到 1 秒打開、WebAssembly 只用幾 MB;幾萬個分支 / tag 也打得開;選到子資料夾時列出底下的專案
 - **SSH 遠端**:輸入 `帳號@主機:/路徑`,直接開 Linux 主機上的 repo(遠端只需要 git,由遠端的 git 計算狀態、歷史與合併)
 - **Fetch / Pull / Push(SSH 遠端、本機資料夾)**:Fetch 可以選要抓哪些分支(遠端分支很多時不用全部抓),頂部顯示 `↑ahead ↓behind`,Pull 可快轉 / 合併 / rebase,衝突沿用解衝突介面,被拒絕或需要認證時顯示中文說明
 
@@ -98,6 +99,8 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
        search_fixture.mjs / ui_search_test.mjs / bench_search.mjs  搜尋整個歷史:fast-import 建大量 commit,和 git log 比對、計時
        status_partial.mjs  暫存後只重算幾個檔案的 status,要和完整掃描逐項相同(WASM 與 SSH 遠端共用)
        ui_ux_test.mjs      體驗改善:只重算暫存的檔案、全部暫存並 Commit、確認視窗、鍵盤移動、最近開啟、大 diff、窄視窗
+       ui_bigrepo_test.mjs 大專案:15 萬個分支、160 MB 的 pack(記憶體不跟著變大、看完大檔案還回去)、選到子資料夾
+       bigrepo_helper.mjs  把資料夾用 HTTP(支援 Range)提供給頁面
 ```
 
 重新編譯 WASM:`sh build.sh`(需 `rustup target add wasm32-unknown-unknown`)
@@ -119,7 +122,7 @@ node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
 | `remote_git.mjs` / `remote_sync.mjs` | SSH 遠端模式;fetch / pull / push |
 | `local_sync.mjs` | 本機資料夾模式的 fetch / pull / push(路徑含空白、中文、單引號) |
 | `run_timeout.py` | serve.py 指令逾時後能重連 |
-| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs`、`ui_search_test.mjs`、`ui_ux_test.mjs` | Playwright 實際點畫面(`ui_recent_test`:同名資料夾的「最近開過」;`ui_search_test`:20,000 個 commit 的搜尋整個歷史、停止、清空;`ui_ux_test`:暫存只重算那幾個檔案、確認視窗、歷史用鍵盤移動等體驗改善) |
+| `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs`、`ui_search_test.mjs`、`ui_ux_test.mjs`、`ui_bigrepo_test.mjs` | Playwright 實際點畫面(`ui_bigrepo_test`:分支很多、pack 很大、選到子資料夾;`ui_recent_test`:同名資料夾的「最近開過」;`ui_search_test`:20,000 個 commit 的搜尋整個歷史、停止、清空;`ui_ux_test`:暫存只重算那幾個檔案、確認視窗、歷史用鍵盤移動等體驗改善) |
 | `bench_search.mjs [N] [--remote]` | 不在 npm test 裡:量搜尋整個歷史的時間(預設 20,000 個 commit) |
 | `ssh_password_test.py` | 真的 ssh 到 WSL 的 sshd(需要 openssh-server,會建立測試帳號 wgtest) |
 

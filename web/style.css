@@ -234,6 +234,7 @@ body.resizing iframe, body.resizing .detail, body.resizing .center { pointer-eve
 .label.head { background: var(--mod); border-color: var(--mod); color: #1a1405; }
 .label.remote { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, transparent); }
 .label.tag { color: var(--mod); border-color: color-mix(in srgb, var(--mod) 45%, transparent); }
+.label.more { color: var(--muted); border-color: var(--line); font-family: var(--sans); }
 .log-more { padding: 10px 8px; color: var(--faint); font-size: 12px; }
 .log-more > div + div { margin-top: 6px; }
 .search-all { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -308,6 +309,10 @@ dialog label.check { margin: 4px 0 0; }
 .fetch-list li.gone .bname { text-decoration: line-through; color: var(--muted); }
 .fetch-list .empty { padding: 14px 8px; color: var(--muted); font-size: 13px; }
 button.ghost-btn { background: transparent; border-color: var(--line-strong); color: var(--fg); }
+.repos-list { list-style: none; margin: 12px 0 0; padding: 4px; max-height: min(46vh, 360px); overflow: auto; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); }
+.repo-pick { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: transparent; border-color: transparent; padding: 6px 8px; font-family: var(--mono); font-size: 13px; }
+.repo-pick:hover, .repo-pick:focus-visible { background: var(--hover); }
+.repo-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 button.ghost-btn:hover { background: var(--hover); }
 .dlg-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 

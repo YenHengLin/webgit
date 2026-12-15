@@ -1,32 +1,50 @@
 //! packfile(.pack + .idx v2)讀取與 delta 還原。
+//!
+//! 只把 .idx 放進記憶體;.pack 由 JS 依需要讀出一段一段交給這裡解析。
+//! 以前整個 .pack 讀進 WASM,幾 GB 的專案一打開就超過記憶體上限,
+//! 而且 WASM 的記憶體只會變大不會縮回去。
+//!
+//! 讀一個物件的流程(由 JS 驅動,因為讀檔是非同步的):
+//! 1. `locate(oid)` → 物件在 pack 裡的 [off, end)(end = 下一個物件的開頭)
+//! 2. JS 讀出那一段 → `parse_entry(bytes, off)` → 完整物件,或 delta + 基底位置
+//! 3. 是 delta 就重複 1~2 找基底,最後由 JS 依序 `apply_delta`(迴圈,不遞迴)
 
 use crate::objects::unhex;
-use std::collections::HashMap;
 
-pub struct Pack {
-    pack: Vec<u8>,
+pub struct PackIndex {
     idx: Vec<u8>,
     count: usize,
-    cache: HashMap<usize, (u8, Vec<u8>)>,
-    cache_bytes: usize,
+    /// 所有物件的開頭位置,排好序:找「下一個物件從哪裡開始」= 這個物件的結尾
+    sorted: Vec<u64>,
+    /// .pack 檔大小(最後 20 bytes 是 checksum,不屬於任何物件)
+    pack_size: u64,
 }
-
-const CACHE_LIMIT: usize = 32 * 1024 * 1024;
 
 fn be32(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-impl Pack {
-    pub fn new(pack: Vec<u8>, idx: Vec<u8>) -> Result<Self, String> {
-        if pack.len() < 12 || &pack[..4] != b"PACK" {
-            return Err("不是 packfile".into());
-        }
+impl PackIndex {
+    pub fn new(idx: Vec<u8>, pack_size: u64) -> Result<Self, String> {
         if idx.len() < 8 + 256 * 4 || idx[..4] != [0xff, 0x74, 0x4f, 0x63] || be32(&idx, 4) != 2 {
             return Err("只支援 pack idx v2".into());
         }
         let count = be32(&idx, 8 + 255 * 4) as usize;
-        Ok(Pack { pack, idx, count, cache: HashMap::new(), cache_bytes: 0 })
+        if idx.len() < 8 + 256 * 4 + count * 28 + 40 {
+            return Err("pack idx 檔案不完整".into());
+        }
+        if pack_size < 32 {
+            return Err("不是 packfile".into());
+        }
+        let mut p = PackIndex { idx, count, sorted: Vec::new(), pack_size };
+        let mut sorted: Vec<u64> = (0..count).map(|i| p.offset_at(i)).collect();
+        sorted.sort_unstable();
+        p.sorted = sorted;
+        Ok(p)
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
     }
 
     fn oid_at(&self, i: usize) -> &[u8] {
@@ -34,20 +52,20 @@ impl Pack {
         &self.idx[base..base + 20]
     }
 
-    fn offset_at(&self, i: usize) -> usize {
+    fn offset_at(&self, i: usize) -> u64 {
         let off_tab = 8 + 256 * 4 + self.count * 24;
         let v = be32(&self.idx, off_tab + i * 4);
         if v & 0x8000_0000 == 0 {
-            v as usize
+            v as u64
         } else {
             let large = off_tab + self.count * 4 + ((v & 0x7fff_ffff) as usize) * 8;
             let hi = be32(&self.idx, large) as u64;
             let lo = be32(&self.idx, large + 4) as u64;
-            ((hi << 32) | lo) as usize
+            (hi << 32) | lo
         }
     }
 
-    fn find(&self, oid: &[u8]) -> Option<usize> {
+    fn find(&self, oid: &[u8]) -> Option<u64> {
         let first = oid[0] as usize;
         let lo0 = if first == 0 { 0 } else { be32(&self.idx, 8 + (first - 1) * 4) as usize };
         let hi0 = be32(&self.idx, 8 + first * 4) as usize;
@@ -63,83 +81,80 @@ impl Pack {
         None
     }
 
+    /// 物件 off 的結尾(下一個物件的開頭,或 pack 結尾的 checksum 之前)
+    pub fn end_of(&self, off: u64) -> Option<u64> {
+        let i = self.sorted.binary_search(&off).ok()?;
+        Some(self.sorted.get(i + 1).copied().unwrap_or(self.pack_size - 20))
+    }
+
+    /// oid(20 bytes)→ (off, end)
+    pub fn locate(&self, oid: &[u8]) -> Option<(u64, u64)> {
+        let off = self.find(oid)?;
+        Some((off, self.end_of(off)?))
+    }
+
+    pub fn locate_hex(&self, oid: &str) -> Result<Option<(u64, u64)>, String> {
+        let raw = unhex(oid)?;
+        if raw.len() != 20 {
+            return Err("oid 必須 40 hex".into());
+        }
+        Ok(self.locate(&raw))
+    }
+
     pub fn list_hex(&self) -> Vec<String> {
         (0..self.count)
             .map(|i| self.oid_at(i).iter().map(|b| format!("{b:02x}")).collect())
             .collect()
     }
+}
 
-    pub fn get_hex(&mut self, oid: &str) -> Result<Option<(u8, Vec<u8>)>, String> {
-        let raw = unhex(oid)?;
-        if raw.len() != 20 {
-            return Err("oid 必須 40 hex".into());
-        }
-        match self.find(&raw) {
-            Some(off) => self.read_at(off, 0).map(Some),
-            None => Ok(None),
-        }
-    }
+/// pack 裡一個物件解析的結果
+pub enum Entry {
+    /// 完整物件:類型碼(1 commit 2 tree 3 blob 4 tag)與內容
+    Full(u8, Vec<u8>),
+    /// OFS_DELTA:基底在 pack 裡的位置
+    OfsDelta(u64, Vec<u8>),
+    /// REF_DELTA:基底的 oid(20 bytes)
+    RefDelta(Vec<u8>, Vec<u8>),
+}
 
-    fn read_at(&mut self, off: usize, depth: usize) -> Result<(u8, Vec<u8>), String> {
-        if depth > 64 {
-            return Err("delta 鏈過深".into());
-        }
-        if let Some(v) = self.cache.get(&off) {
-            return Ok(v.clone());
-        }
-        let p = &self.pack;
-        let mut i = off;
-        let mut c = *p.get(i).ok_or("pack offset 越界")?;
+/// 解析 pack 裡位置 off 的物件。bytes = 從 off 開始到這個物件結尾的資料
+pub fn parse_entry(p: &[u8], off: u64) -> Result<Entry, String> {
+    let byte = |i: usize| p.get(i).copied().ok_or_else(|| "pack 物件資料不完整".to_string());
+    let mut i = 0;
+    let mut c = byte(i)?;
+    i += 1;
+    let kind = (c >> 4) & 7;
+    let mut size = (c & 15) as usize;
+    let mut shift = 4;
+    while c & 0x80 != 0 {
+        c = byte(i)?;
         i += 1;
-        let kind = (c >> 4) & 7;
-        let mut size = (c & 15) as usize;
-        let mut shift = 4;
-        while c & 0x80 != 0 {
-            c = p[i];
+        if shift > 56 {
+            return Err("pack 物件大小欄位錯誤".into());
+        }
+        size |= ((c & 0x7f) as usize) << shift;
+        shift += 7;
+    }
+    match kind {
+        1..=4 => Ok(Entry::Full(kind, inflate_sized(&p[i..], size)?)),
+        6 => {
+            let mut c = byte(i)?;
             i += 1;
-            size |= ((c & 0x7f) as usize) << shift;
-            shift += 7;
-        }
-        let result = match kind {
-            1..=4 => {
-                let data = inflate_sized(&p[i..], size)?;
-                (kind, data)
-            }
-            6 => {
-                // OFS_DELTA
-                let mut c = p[i];
+            let mut rel = (c & 0x7f) as u64;
+            while c & 0x80 != 0 {
+                c = byte(i)?;
                 i += 1;
-                let mut rel = (c & 0x7f) as usize;
-                while c & 0x80 != 0 {
-                    c = p[i];
-                    i += 1;
-                    rel = ((rel + 1) << 7) | (c & 0x7f) as usize;
-                }
-                let delta = inflate_sized(&p[i..], size)?;
-                let base_off = off.checked_sub(rel).ok_or("ofs_delta 基底越界")?;
-                let (bk, base) = self.read_at(base_off, depth + 1)?;
-                (bk, apply_delta(&base, &delta)?)
+                rel = ((rel + 1) << 7) | (c & 0x7f) as u64;
             }
-            7 => {
-                // REF_DELTA
-                let base_oid = p[i..i + 20].to_vec();
-                i += 20;
-                let delta = inflate_sized(&self.pack[i..], size)?;
-                let base_off = self.find(&base_oid).ok_or("ref_delta 的基底不在此 pack(thin pack 不支援)")?;
-                let (bk, base) = self.read_at(base_off, depth + 1)?;
-                (bk, apply_delta(&base, &delta)?)
-            }
-            k => return Err(format!("未知 pack 物件類型 {k}")),
-        };
-        if result.1.len() < 4 * 1024 * 1024 {
-            if self.cache_bytes > CACHE_LIMIT {
-                self.cache.clear();
-                self.cache_bytes = 0;
-            }
-            self.cache_bytes += result.1.len();
-            self.cache.insert(off, result.clone());
+            let base = off.checked_sub(rel).ok_or("ofs_delta 基底越界")?;
+            Ok(Entry::OfsDelta(base, inflate_sized(&p[i..], size)?))
         }
-        Ok(result)
+        7 => {
+            let oid = p.get(i..i + 20).ok_or("pack 物件資料不完整")?.to_vec();
+            Ok(Entry::RefDelta(oid, inflate_sized(&p[i + 20..], size)?))
+        }
+        k => Err(format!("未知 pack 物件類型 {k}")),
     }
 }
 
@@ -158,28 +173,32 @@ fn inflate_sized(data: &[u8], size: usize) -> Result<Vec<u8>, String> {
     }
 }
 
-fn varint(d: &[u8], i: &mut usize) -> usize {
+fn varint(d: &[u8], i: &mut usize) -> Result<usize, String> {
     let mut v = 0usize;
     let mut shift = 0;
     loop {
-        let c = d[*i];
+        let c = *d.get(*i).ok_or("delta 資料不完整")?;
         *i += 1;
+        if shift > 56 {
+            return Err("delta 大小欄位錯誤".into());
+        }
         v |= ((c & 0x7f) as usize) << shift;
         shift += 7;
         if c & 0x80 == 0 {
-            return v;
+            return Ok(v);
         }
     }
 }
 
 pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> {
     let mut i = 0;
-    let src = varint(delta, &mut i);
+    let src = varint(delta, &mut i)?;
     if src != base.len() {
         return Err("delta 基底大小不符".into());
     }
-    let dst = varint(delta, &mut i);
+    let dst = varint(delta, &mut i)?;
     let mut out = Vec::with_capacity(dst);
+    let byte = |i: usize| delta.get(i).copied().ok_or_else(|| "delta 資料不完整".to_string());
     while i < delta.len() {
         let cmd = delta[i];
         i += 1;
@@ -188,13 +207,13 @@ pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> {
             let mut len = 0usize;
             for b in 0..4 {
                 if cmd & (1 << b) != 0 {
-                    off |= (delta[i] as usize) << (8 * b);
+                    off |= (byte(i)? as usize) << (8 * b);
                     i += 1;
                 }
             }
             for b in 0..3 {
                 if cmd & (0x10 << b) != 0 {
-                    len |= (delta[i] as usize) << (8 * b);
+                    len |= (byte(i)? as usize) << (8 * b);
                     i += 1;
                 }
             }

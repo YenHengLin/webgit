@@ -851,6 +851,71 @@ async function partialCases() {
   await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
+/**
+ * .pack 依需要讀取(只有 .idx 進 WASM):每個物件內容都要和 oid 對得上;
+ * 跨頁的物件、很大的物件(直接讀)、長 delta 鏈、沒有 readRange 的 fs、git gc 換掉 pack、新加的 pack
+ */
+async function packCases() {
+  console.log('\n== pack 依需要讀取');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webgit-pack-'));
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'core.autocrlf', 'false');
+  let text = '';
+  for (let i = 0; i < 300; i++) {
+    text += `第 ${i} 行:${'abcdefghij'.repeat(i % 7 + 1)}\n`; // 一直變長的檔案 → 長 delta 鏈
+    await write(dir, 'grow.txt', text);
+    if (i % 50 === 0) await write(dir, `blob${i}.bin`, Buffer.from(Array.from({ length: 300_000 }, (_, k) => (k * 7919 + i) % 251))); // 比一頁(256 KB)大
+    git(dir, 'add', '-A'); git(dir, 'commit', '-qm', `c${i}`);
+  }
+  await write(dir, 'huge.bin', Buffer.from(Array.from({ length: 9_000_000 }, (_, k) => (k * 2654435761) >>> 24))); // 比 8 MB 大:不經過頁快取
+  git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'huge');
+  git(dir, 'repack', '-q', '-a', '-d', '-f', '--depth=100', '--window=100');
+  const all = git(dir, 'cat-file', '--batch-all-objects', '--batch-check').split('\n').map((l) => l.split(' '));
+  const idxFile = (await fs.readdir(path.join(dir, '.git/objects/pack'))).find((f) => f.endsWith('.idx'));
+  const chains = git(dir, 'verify-pack', '-v', `.git/objects/pack/${idxFile}`).match(/^chain length = (\d+)/gm) || [];
+  const longest = Math.max(0, ...chains.map((c) => +c.split('= ')[1]));
+  check('測試 repo 全部在 pack 裡,而且有 delta 鏈', +git(dir, 'count-objects', '-v').match(/in-pack: (\d+)/)[1] === all.length && longest >= 3, `最長 ${longest}`);
+  const verify = async (fsx, label) => {
+    const repo = await Repo.open(fsx, core);
+    let bad = [];
+    for (const [oid, type] of all) {
+      const o = await repo.findObject(oid);
+      if (!o || o.type !== type || core.hashObject(type, o.data) !== oid) bad.push(oid);
+    }
+    check(`${label}:${all.length} 個物件內容都和 oid 對得上`, !bad.length, bad.slice(0, 3).join(','));
+    return repo;
+  };
+  const nfs = nodeFs(dir);
+  let reads = 0, bytes = 0;
+  const counting = { ...nfs, readRange: async (p, s, e) => { reads++; bytes += e - s; return nfs.readRange(p, s, e); } };
+  const repo = await verify(counting, '只讀需要的部分(readRange)');
+  const packSize = (await fs.readdir(path.join(dir, '.git/objects/pack'))).filter((f) => f.endsWith('.pack')).length;
+  check('WASM 裡只有 idx:記憶體遠小於 pack', core.memoryBytes() < 64 << 20, core.memoryBytes());
+  check('只用 readRange 讀 pack(沒有整個讀)', reads > 0 && packSize === 1, `${reads} 次 ${bytes} bytes`);
+  const { readRange, ...noRange } = nfs; // eslint-disable-line no-unused-vars
+  (await verify(noRange, '沒有 readRange 的 fs(整個檔讀進 JS)')).close();
+
+  // git gc 換掉 pack:舊的 pack 檔不見了,讀物件時要重新看 pack 資料夾
+  await write(dir, 'after.txt', 'after gc\n');
+  git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'after');
+  const newOid = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'gc', '-q', '--prune=now');
+  repo.objCache.clear();
+  let ok = true;
+  try { for (const [oid] of all.slice(0, 50)) await repo.readObject(oid); await repo.readCommit(newOid); } catch (e) { ok = e.message; }
+  check('git gc 換掉 pack 之後照樣讀得到(新舊物件都是)', ok === true, ok);
+  // 新加一個 pack(像 fetch 收到的):loose 物件打包成新的 pack
+  await write(dir, 'fetched.txt', 'from fetch\n');
+  git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'fetched');
+  const fetched = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'repack', '-q', '-d');
+  check('新加的 pack 也讀得到', (await repo.readCommit(fetched)).message.trim() === 'fetched');
+  check('pack 數和資料夾一致', repo.packs.length === (await fs.readdir(path.join(dir, '.git/objects/pack'))).filter((f) => f.endsWith('.idx')).length);
+  repo.close();
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+await packCases();
 await statRefreshCases();
 await partialCases();
 await scenario(false);

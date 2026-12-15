@@ -70,6 +70,11 @@ export function fsaFs(root) {
       for (const x of out) delete x.handle;
       return out;
     },
+    /** 只讀 [start, end):大專案的 .pack 有好幾 GB,不能整個讀進記憶體 */
+    async readRange(path, start, end) {
+      const f = await file(path);
+      return f ? new Uint8Array(await f.slice(start, end).arrayBuffer()) : null;
+    },
     async stat(path) {
       const f = await file(path);
       return f ? { size: f.size, mtimeMs: f.lastModified } : null;

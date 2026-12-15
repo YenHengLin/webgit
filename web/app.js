@@ -127,6 +127,8 @@ function applyTheme() {
 async function openWithFs(fs, name, recent = null) {
   return busy('讀取專案…', async () => {
     S.repo?.close();
+    S.repo = null;
+    if (!fs.cli) core = await loadCore(core.module); // 換新的 WASM instance:上一個專案用掉的記憶體才會真的還回去
     cancelSearch();
     $('log-filter').value = '';
     const st = settings();
@@ -196,11 +198,69 @@ async function syncer() {
 
 async function pickFolder() {
   try {
-    const handle = await window.showDirectoryPicker({ mode: 'readwrite', id: 'webgit' });
-    await openWithFs(fsaFs(handle), handle.name, await rememberHandle(handle));
+    await openFolder(await window.showDirectoryPicker({ mode: 'readwrite', id: 'webgit' }));
   } catch (e) {
     if (e.name !== 'AbortError') toast(e.message, 'err');
   }
+}
+
+const hasGitDir = async (h) => {
+  try { await (await h.getDirectoryHandle('.git')).getFileHandle('HEAD'); return true; } catch { return false; }
+};
+
+/**
+ * 開啟選到的資料夾。沒有 .git 的話(選到專案裡的子資料夾,或放很多專案的上層資料夾):
+ * 瀏覽器拿不到上一層,不能往上找;改成往下找 git 專案,列出來讓使用者點一個開。
+ */
+async function openFolder(handle) {
+  if (await hasGitDir(handle)) return openWithFs(fsaFs(handle), handle.name, await rememberHandle(handle));
+  let gitFile = false;
+  try { await handle.getFileHandle('.git'); gitFile = true; } catch { /* 沒有 .git 檔 */ }
+  if (gitFile) return openWithFs(fsaFs(handle), handle.name); // worktree / submodule:由 Repo.open 說明
+  const found = await busy(`在「${handle.name}」底下找 git 專案…`, () => findReposBelow(handle));
+  const sub = await pickRepoBelow(handle.name, found);
+  if (sub) await openFolder(sub);
+}
+
+const FIND_SKIP = new Set(['node_modules', 'bower_components', 'vendor', 'target', 'dist', 'build', '__pycache__', 'venv']);
+/** 往下找有 .git 的資料夾(最多 depth 層、budgetMs 毫秒、max 個;找到的專案不再往裡面找)。回傳 {repos:[{path, handle}], partial} */
+async function findReposBelow(root, { depth = 4, budgetMs = 3000, max = 50 } = {}) {
+  const repos = [], queue = [{ h: root, path: '', d: 0 }], t0 = Date.now();
+  let partial = false;
+  for (let i = 0; i < queue.length; i++) {
+    if (repos.length >= max || Date.now() - t0 > budgetMs) { partial = true; break; }
+    const { h, path, d } = queue[i];
+    if (path && await hasGitDir(h)) { repos.push({ path, handle: h }); continue; }
+    if (d >= depth) continue;
+    try {
+      for await (const [name, e] of h.entries()) {
+        if (e.kind === 'directory' && !name.startsWith('.') && !FIND_SKIP.has(name)) queue.push({ h: e, path: path ? `${path}/${name}` : name, d: d + 1 });
+      }
+    } catch { /* 讀不到的資料夾 */ }
+  }
+  repos.sort((a, b) => a.path.localeCompare(b.path));
+  return { repos, partial };
+}
+
+/** 選到的資料夾不是專案最上層:說明,並列出底下找到的專案。回傳選到的 handle 或 null */
+function pickRepoBelow(name, { repos, partial }) {
+  const dlg = $('dlg-repos');
+  $('repos-body').textContent = `「${name}」裡沒有 .git，不是 git 專案的最上層。瀏覽器只能讀你選的資料夾，沒辦法往上一層找，請改選含有 .git 的那一層資料夾。`
+    + (repos.length ? `\n\n在它底下找到 ${repos.length} 個 git 專案${partial ? '（資料夾很多，只找了一部分）' : ''}，點一個直接開啟：`
+      : `\n\n它底下${partial ? '（只找了一部分）' : ' 4 層內'}也沒有找到 git 專案。`);
+  let picked = null;
+  setChildren($('repos-list'), repos.map((r) => h('li', {}, h('button', { type: 'button', class: 'repo-pick', title: `開啟 ${name}/${r.path}`, onclick: () => { picked = r.handle; dlg.close('ok'); } },
+    icon('folder'), h('span', { class: 'repo-path' }, r.path)))));
+  $('repos-list').hidden = !repos.length;
+  return new Promise((resolve) => {
+    dlg.onclose = () => resolve(dlg.returnValue === 'pick' ? 'pick' : picked);
+    dlg.returnValue = '';
+    dlg.showModal();
+    (dlg.querySelector('.repo-pick') || $('repos-other')).focus();
+  }).then((r) => {
+    if (r === 'pick') { pickFolder(); return null; }
+    return r;
+  });
 }
 
 // ---- SSH 遠端:透過 serve.py 連線,遠端只需要 git
@@ -292,7 +352,7 @@ async function renderRecent() {
       return item(h('button', {
         class: 'recent-open',
         title: `重新開啟 ${handle.name}${sub ? `(${sub})` : ''}`,
-        onclick: async () => { if (await ensurePermission(handle)) openWithFs(fsaFs(handle), handle.name, await rememberHandle(handle)); },
+        onclick: async () => { if (await ensurePermission(handle)) openFolder(handle).catch((e) => toast(e.message, 'err')); },
       }, icon('clock'), handle.name, sub && h('span', { class: 'recent-hint' }, sub)), handle.name, () => forgetHandle(handle));
     }),
     ...ssh.map((t) => item(h('button', { class: 'recent-open', title: `透過 SSH 重新連線 ${t}`, onclick: () => { $('ssh-target').value = t; connectSsh(t); } }, icon('server'), t), t, () => forgetSsh(t))),
@@ -300,10 +360,19 @@ async function renderRecent() {
 }
 
 // ------------------------------------------------------------ 重新整理
+const CORE_SHRINK = 64 << 20;
+/** WASM 記憶體只會變大不會縮:看過很大的檔案之後超過 CORE_SHRINK,就換一個新的 instance(pack 的 idx 重新載入) */
+async function shrinkCore() {
+  if (!(S.repo instanceof Repo) || core.memoryBytes() <= CORE_SHRINK) return;
+  core = await loadCore(core.module);
+  await S.repo.setCore(core);
+}
+
 async function refresh() {
   const repo = S.repo;
   if (!repo) return;
   await busy('掃描檔案…', async () => {
+    await shrinkCore();
     S.head = await repo.head();
     if (S.bridge) await repo.loadConfig(); // 命令列剛加了 remote:同步按鈕要跟著出現
     S.refs = await repo.listRefs();
@@ -406,6 +475,14 @@ function setFilter(name) {
   renderLog();
 }
 
+const REF_PAGE = 300, REF_MORE = 1000;
+/** 換掉 el 的子元素(不用 replaceChildren(...arr):陣列很長時展開成參數會超過呼叫堆疊) */
+function setChildren(el, kids) {
+  const frag = document.createDocumentFragment();
+  for (const k of kids) if (k !== null && k !== undefined && k !== false && k !== '') frag.append(k);
+  el.replaceChildren(frag);
+}
+
 function renderRefs() {
   const cur = S.head.detached ? null : S.head.branch;
   const active = S.filter ?? curRef();
@@ -429,14 +506,29 @@ function renderRefs() {
   };
   const all = clickable(h('li', { class: active === 'all' ? 'active' : '', title: '顯示所有分支的 commit' },
     h('span', { class: 'ref-icon' }, icon('history')), h('span', { class: 'name all' }, '所有分支')), () => setFilter('all'));
-  const branches = S.refs.filter((r) => r.type === 'branch').map((r) => refItem(r, 'branch'));
-  $('branches').replaceChildren(all, ...branches);
-  $('refs-summary').textContent = `${branches.length}`;
+  // 分支 / tag 很多時(Gitea 上幾萬個)只先畫一部分:全部畫會讓 DOM 很重,
+  // 而且不能用 replaceChildren(...很長的陣列),展開成參數會超過呼叫堆疊(Maximum call stack size exceeded)
+  const fill = (listId, refs, iconName, head = []) => {
+    const n = S.refShow?.[listId] || REF_PAGE;
+    const shown = refs.slice(0, n);
+    const must = refs.filter((r) => (r.type === 'branch' && r.short === cur) || r.name === active);
+    for (const r of must) if (!shown.includes(r)) shown.unshift(r);
+    const kids = [...head, ...shown.map((r) => refItem(r, iconName))];
+    if (refs.length > n) {
+      kids.push(clickable(h('li', { class: 'more-refs', title: '分支很多時先只列出一部分' },
+        h('span', { class: 'name' }, `再顯示 ${Math.min(REF_MORE, refs.length - n).toLocaleString()} 個(還有 ${(refs.length - n).toLocaleString()} 個沒列出)`)),
+      () => { S.refShow = { ...S.refShow, [listId]: n + REF_MORE }; renderRefs(); }));
+    }
+    setChildren($(listId), kids);
+  };
+  const branchRefs = S.refs.filter((r) => r.type === 'branch');
+  fill('branches', branchRefs, 'branch', [all]);
+  $('refs-summary').textContent = `${branchRefs.length}`;
   const group = (type, listId, countId, detailsId, iconName) => {
     const refs = S.refs.filter((r) => r.type === type);
-    $(countId).textContent = refs.length || '';
+    $(countId).textContent = refs.length ? refs.length.toLocaleString() : '';
     $(detailsId).hidden = !refs.length;
-    $(listId).replaceChildren(...refs.map((r) => refItem(r, iconName)));
+    fill(listId, refs, iconName);
     if (refs.some((r) => r.name === active)) $(detailsId).open = true;
   };
   group('remote', 'remotes', 'n-remotes', 'grp-remotes', 'cloud');
@@ -447,7 +539,7 @@ function renderRefs() {
   $('grp-stash').hidden = !st.length;
   if (st.length > (S.stashCount ?? st.length)) $('grp-stash').open = true; // 剛 stash 完:展開讓使用者看到它在哪
   S.stashCount = st.length;
-  $('stashes').replaceChildren(...st.map((s) => {
+  setChildren($('stashes'), st.map((s) => {
     const li = h('li', {
       class: S.view?.kind === 'commit' && S.view.oid === s.oid ? 'active' : '', 'data-stash': s.index, 'aria-haspopup': 'menu',
       title: `${s.name}\n${s.message}\n點一下：看內容，並打開選單(套用 / 刪除)`,
@@ -667,7 +759,7 @@ async function selectCommit(oid, { keepDetail = false } = {}) {
   }
   S.view = { kind: 'commit', oid };
   if (!keepDetail) S.detailOpen = true;
-  await busy('讀取 commit…', renderSelection);
+  await busy('讀取 commit…', async () => { await shrinkCore(); await renderSelection(); });
 }
 
 /**
@@ -830,7 +922,7 @@ function drawDiffs() {
     $('diff').replaceChildren(h('div', { class: 'detail-empty' },
       h('strong', {}, clean ? '沒有要看的差異' : '選一個檔案看差異'),
       h('span', {}, clean ? '工作區是乾淨的。在中間點一個 commit，看它改了什麼。' : '點左邊的檔案；中間可以切換要看的 commit。')));
-  } else $('diff').replaceChildren(currentNote ? h('div', { class: 'note top' }, currentNote) : '', ...currentDiffs.map(renderDiff));
+  } else setChildren($('diff'), [currentNote && h('div', { class: 'note top' }, currentNote), ...currentDiffs.map(renderDiff)]);
   hunkIdx = -1;
 }
 
@@ -909,7 +1001,7 @@ function drawConflict(scrollTo = -1) {
     let k = 0;
     for (const seg of c.segs) parts.push(seg.type === 'text' ? textSeg(seg.lines) : conflictCard(seg, k++, n, oursName, theirsName));
   }
-  $('diff').replaceChildren(...parts);
+  setChildren($('diff'), parts);
   hunkIdx = -1;
   if (scrollTo >= 0) $('diff').querySelectorAll('.cblock')[scrollTo]?.scrollIntoView({ block: 'nearest' });
 }
@@ -1095,18 +1187,32 @@ function logRange() {
   return { starts: [r?.oid], showWip: false, label: r?.short || f };
 }
 
-/** commit → 分支、標籤的小標 */
+/** commit → 指向它的分支、標籤(只存資料;畫那一列時才建元素,分支很多時不用為看不到的 commit 建幾萬個標籤) */
 function refLabels() {
   const labels = new Map();
-  const addLabel = (oid, el) => { if (!labels.has(oid)) labels.set(oid, []); labels.get(oid).push(el); };
-  if (S.head.detached && S.head.oid) addLabel(S.head.oid, h('span', { class: 'label head', title: '目前位置(不在分支上)' }, 'HEAD'));
+  const add = (oid, x) => { if (!labels.has(oid)) labels.set(oid, []); labels.get(oid).push(x); };
+  if (S.head.detached && S.head.oid) add(S.head.oid, { cls: 'head', rank: 0, title: '目前位置(不在分支上)', short: 'HEAD' });
   for (const r of S.refs) {
     const isCur = r.type === 'branch' && !S.head.detached && r.short === S.head.branch;
-    const cls = isCur ? 'current' : r.type;
-    addLabel(r.oid, h('span', { class: `label ${cls}`, title: isCur ? '目前分支' : r.type === 'remote' ? '遠端分支' : r.type === 'tag' ? '標籤' : '分支' },
-      r.type === 'tag' && icon('tag'), r.type === 'remote' && icon('cloud'), r.short));
+    add(r.oid, { cls: isCur ? 'current' : r.type, type: r.type, short: r.short, rank: isCur ? 0 : { branch: 1, remote: 2, tag: 3 }[r.type] ?? 4,
+      title: isCur ? '目前分支' : r.type === 'remote' ? '遠端分支' : r.type === 'tag' ? '標籤' : '分支' });
   }
   return labels;
+}
+
+const MAX_ROW_LABELS = 4;
+/** 一個 commit 的標籤元素:最多 MAX_ROW_LABELS 個(目前分支優先),其他收成「+N」 */
+function labelEls(list) {
+  if (!list?.length) return [];
+  const sorted = list.length > 1 ? [...list].sort((a, b) => a.rank - b.rank) : list;
+  const els = sorted.slice(0, MAX_ROW_LABELS).map((x) => h('span', { class: `label ${x.cls}`, title: x.title },
+    x.type === 'tag' && icon('tag'), x.type === 'remote' && icon('cloud'), x.short));
+  const rest = sorted.length - MAX_ROW_LABELS;
+  if (rest > 0) {
+    const names = sorted.slice(MAX_ROW_LABELS, MAX_ROW_LABELS + 20).map((x) => x.short).join('\n');
+    els.push(h('span', { class: 'label more', title: `還有 ${rest.toLocaleString()} 個分支 / 標籤指向這個 commit:\n${names}${rest > 20 ? '\n…' : ''}` }, `+${rest.toLocaleString()}`));
+  }
+  return els;
 }
 
 /** 歷史的一列;lead 是左邊的線圖(或篩選時的空白) */
@@ -1114,7 +1220,7 @@ function commitRow(c, labels, lead) {
   const isSel = S.view?.kind === 'commit' && S.view.oid === c.oid;
   const row = h('div', { class: ['row', c.oid === S.head.oid && 'head-row', isSel && 'sel'].filter(Boolean).join(' '), role: 'listitem', 'data-oid': c.oid },
     lead,
-    h('span', { class: 'msg' }, labels.get(c.oid) || [], c.oid === S.head.oid && h('span', { class: 'label here', title: '工作目錄目前在這個 commit 上，新的 commit 會接在它後面' }, '目前位置'), c.message.split('\n')[0]),
+    h('span', { class: 'msg' }, labelEls(labels.get(c.oid)), c.oid === S.head.oid && h('span', { class: 'label here', title: '工作目錄目前在這個 commit 上，新的 commit 會接在它後面' }, '目前位置'), c.message.split('\n')[0]),
     h('span', { class: 'meta author' }, c.author.name),
     h('span', { class: 'meta mono' }, c.oid.slice(0, 7)),
     h('span', { class: 'meta', title: new Date(c.committer.time * 1000).toLocaleString() }, relTime(c.committer.time)));
@@ -1147,7 +1253,9 @@ async function renderLog() {
     const q = $('log-filter').value.trim();
     const match = commitMatcher(q);
     const rows = layoutGraph(commits);
-    const lanes = Math.min(12, Math.max(1, ...rows.map((r) => Math.max(r.before.length, r.after.length, r.col + 1))));
+    let lanes = 1; // 不用 Math.max(...rows):載入很多列時展開成參數會超過呼叫堆疊
+    for (const r of rows) lanes = Math.max(lanes, r.before.length, r.after.length, r.col + 1);
+    lanes = Math.min(12, lanes);
     const width = lanes * LANE_W + 6;
     const frag = document.createDocumentFragment();
     S.graph = new Map(commits.map((c, i) => [c.oid, { row: rows[i], width, flat: !!q }]));
@@ -1240,7 +1348,7 @@ async function continueSearch() {
       },
     });
     if (S.search !== s) return;
-    s.results.push(...r.commits);
+    for (const c of r.commits) s.results.push(c);
     Object.assign(s, { cursor: r.cursor, done: r.done, stopped: r.aborted, scanned: r.scanned ?? s.scanned });
   } catch (e) {
     if (S.search === s) s.error = e.message;
@@ -2123,4 +2231,4 @@ hydrateIcons();
 })();
 
 // 給自動化測試用:可注入任意 fs 介面卡
-window.webgit = { openWithFs, refresh, state: S };
+window.webgit = { openWithFs, openFolder, refresh, state: S, wasmBytes: () => core?.memoryBytes() }; // openFolder / wasmBytes:測試用

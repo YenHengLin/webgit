@@ -7,10 +7,12 @@
 //   remove(path)
 //   list(dir) -> [{name, kind:'file'|'dir', stat?}]   目錄不存在回 [];可順便附上檔案的 stat
 //   stat(path) -> {size, mtimeMs} | null
+//   readRange(path, start, end) -> Uint8Array   只讀檔案的 [start, end)(建議提供:大專案的 .pack 才不用整個讀進記憶體)
 // 選用(Linux 檔案系統的介面卡):posix = true 時 stat 另回 mode:'file'|'exec'|'link',
 //   write(path, bytes, {exec}) 設定可執行權限,symlink(path, target) 建立 symlink
 
 import { parseIgnore, isIgnored } from './ignore.js';
+import { PackReader } from './pack.js';
 import { parseAttributes, attrsFor, eolPolicy, textStats, statsBinary } from './attributes.js';
 
 const enc = new TextEncoder();
@@ -50,8 +52,15 @@ export class Repo {
   }
 
   close() {
-    for (const p of this.packs) this.core.packClose(p.handle);
+    for (const p of this.packs) p.close();
     this.packs = [];
+  }
+
+  /** 換一個新的 WASM instance(舊的記憶體才能回收);pack 的 idx 在 WASM 裡,要重新載入 */
+  async setCore(core) {
+    this.packs = []; // 舊 instance 整個丟掉,不用一個一個 packClose
+    this.core = core;
+    await this.loadPacks();
   }
 
   // ------------------------------------------------------------ config
@@ -113,10 +122,10 @@ export class Repo {
     const sorted = [...new Set(paths)].sort((a, b) => a.split('/').length - b.split('/').length);
     for (const p of sorted) {
       const t = await readText(p).catch(() => null);
-      if (t) rules.push(...parseAttributes(t, p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : ''));
+      if (t) for (const x of parseAttributes(t, p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')) rules.push(x);
     }
     const info = await this.readText('.git/info/attributes');
-    if (info) rules.push(...parseAttributes(info, ''));
+    if (info) for (const x of parseAttributes(info, '')) rules.push(x);
     this.attrRules = rules;
   }
 
@@ -157,31 +166,31 @@ export class Repo {
   }
 
   // ------------------------------------------------------------ 物件
+  /**
+   * 開啟 .git/objects/pack 裡的 pack(只讀 .idx;.pack 依需要讀,見 pack.js)。
+   * 已經開著的不重開,已經不在的(git gc / repack 換掉了)關掉。回傳有沒有變動
+   */
   async loadPacks() {
     const dir = '.git/objects/pack';
-    for (const e of await this.fs.list(dir)) {
-      if (e.kind !== 'file' || !e.name.endsWith('.idx')) continue;
-      const base = e.name.slice(0, -4);
-      const idx = await this.fs.read(`${dir}/${e.name}`);
-      const pack = await this.fs.read(`${dir}/${base}.pack`);
-      if (!idx || !pack) continue;
-      this.packs.push({ name: base, handle: this.core.packOpen(pack, idx) });
+    const names = new Set();
+    for (const e of await this.fs.list(dir)) if (e.kind === 'file' && e.name.endsWith('.idx')) names.add(e.name.slice(0, -4));
+    let changed = false;
+    for (const p of this.packs) if (!names.has(p.name)) { p.close(); changed = true; }
+    this.packs = this.packs.filter((p) => names.has(p.name));
+    for (const name of names) {
+      if (this.packs.some((p) => p.name === name)) continue;
+      const r = await PackReader.open(this.core, this.fs, `${dir}/${name}`);
+      if (r) { r.name = name; this.packs.push(r); changed = true; }
     }
+    return changed;
   }
 
   async readObject(oid) {
     const hit = this.objCache.get(oid);
     if (hit) return hit;
-    // 先查 pack(在記憶體裡);找不到才讀 loose 檔。瀏覽器裡讀不存在的檔案很慢,走訪上萬個 commit 時差很多
-    let obj = null;
-    for (const p of this.packs) {
-      obj = this.core.packGet(p.handle, oid);
-      if (obj) break;
-    }
-    if (!obj) {
-      const loose = await this.fs.read(`.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
-      if (loose) obj = this.core.decodeLoose(loose);
-    }
+    let obj = await this.findObject(oid);
+    // 找不到:可能命令列 / 同步剛做過 fetch 或 git gc,pack 換了,重新看一次 pack 資料夾
+    if (!obj && await this.loadPacks()) obj = await this.findObject(oid);
     if (!obj) throw new GitError(`找不到物件 ${oid}`);
     if (obj.type !== 'blob') {
       if (this.objCache.size > 5000) this.objCache.clear();
@@ -190,9 +199,25 @@ export class Repo {
     return obj;
   }
 
+  /** 先查 pack(只查 idx,很快);找不到才讀 loose 檔。瀏覽器裡讀不存在的檔案很慢,走訪上萬個 commit 時差很多 */
+  async findObject(oid) {
+    for (const p of this.packs) {
+      if (!p.has(oid)) continue;
+      try {
+        return await p.get(oid);
+      } catch (e) {
+        // pack 被換掉了(git gc):重新看 pack 資料夾,物件應該在新的 pack 裡
+        if (await this.loadPacks()) return this.findObject(oid);
+        throw e;
+      }
+    }
+    const loose = await this.fs.read(`.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+    return loose ? this.core.decodeLoose(loose) : null;
+  }
+
   async hasObject(oid) {
     if (await this.fs.stat(`.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`)) return true;
-    return this.packs.some((p) => this.core.packGet(p.handle, oid));
+    return this.packs.some((p) => p.has(oid));
   }
 
   async writeObject(type, data, crlf = false) {
@@ -234,8 +259,12 @@ export class Repo {
   }
 
   // ------------------------------------------------------------ refs
+  /** packed-refs 解析結果;檔案大小與修改時間沒變就沿用(分支多的專案這個檔有十幾 MB,一次重新整理會用到好幾次) */
   async packedRefs() {
-    const txt = await this.readText('.git/packed-refs');
+    const st = await this.fs.stat('.git/packed-refs');
+    const key = st ? `${st.size}:${st.mtimeMs}` : '-';
+    if (this._packed?.key === key) return this._packed.refs;
+    const txt = st ? await this.readText('.git/packed-refs') : null;
     const refs = new Map();
     let last = null;
     for (const line of (txt || '').split(/\r?\n/)) {
@@ -245,6 +274,7 @@ export class Repo {
       refs.set(name, { oid });
       last = name;
     }
+    this._packed = { key, refs };
     return refs;
   }
 
@@ -463,7 +493,7 @@ export class Repo {
     const rules = this.opts?.extraIgnore ? parseIgnore(this.opts.extraIgnore, '') : [];
     const add = async (path, base) => {
       const t = await this.readText(path);
-      if (t) rules.push(...parseIgnore(t, base));
+      if (t) for (const x of parseIgnore(t, base)) rules.push(x); // 規則很多時不能展開成參數
     };
     await add('.git/info/exclude', '');
     return { rules, add };
@@ -1373,6 +1403,7 @@ export class Repo {
         if (lines[i].endsWith(' ' + ref)) { if (lines[i + 1]?.startsWith('^')) i++; continue; }
         out.push(lines[i]);
       }
+      this._packed = null;
       await this.fs.write('.git/packed-refs', enc.encode(out.join('\n')));
     } else if (!loose) throw new GitError(`分支 ${name} 不存在`);
     const log = `.git/logs/${ref}`;
