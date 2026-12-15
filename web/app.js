@@ -381,7 +381,10 @@ async function refresh() {
     S.merge = S.op?.kind === 'merge' ? S.op : null;
     S.sync = (repo.syncInfo ? repo : S.syncRepo) ? await (repo.syncInfo ? repo : S.syncRepo).syncInfo().catch(() => null) : null; // SSH 遠端(CliRepo),或本機資料夾已設定好同步路徑
     S.stashes = await repo.stashList();
-    if (S.filter && S.filter !== 'all' && !S.refs.some((r) => r.name === S.filter)) S.filter = null; // 篩選的分支被刪了
+    if (Array.isArray(S.filter)) { // 勾選的分支被刪了:拿掉它,全部都不在了就回到目前分支
+      const kept = S.filter.filter((n) => S.refs.some((r) => r.name === n));
+      S.filter = kept.length ? kept : null;
+    }
     // 目前分支換了(在這裡切換,或在命令列切換):歷史跟著看新的目前分支
     const headKey = S.head.ref || S.head.oid;
     if (S.lastHead !== undefined && S.lastHead !== headKey && S.filter !== 'all') { S.filter = null; S.view = null; }
@@ -467,9 +470,14 @@ function renderOpBanner() {
   b.replaceChildren(icon('alert'), h('div', { class: 'banner-body' }, h('span', {}, text), acts.length > 0 && h('div', { class: 'banner-acts' }, acts)));
 }
 
-// ---------- 左上:分支。點一下 = 中間只看這個分支的 commit;點兩下 = 切換過去
-function setFilter(name) {
-  S.filter = name; S.logLimit = 400;
+// ---------- 左上:分支。點一下 = 中間只看這個分支;勾選框 / Ctrl+點 = 多選一起看;點兩下 = 切換過去;右鍵 = 操作選單
+// S.filter:null = 目前分支,'all' = 所有分支,陣列 = 勾選的那幾個分支(ref 全名)
+function setFilter(f) {
+  if (Array.isArray(f)) {
+    f = [...new Set(f)];
+    if (!f.length || (f.length === 1 && f[0] === curRef())) f = null;
+  }
+  S.filter = f; S.logLimit = 400;
   cancelSearch(); // 換了範圍:回到篩選已載入的 commit(搜尋字還在,可以再按 Enter)
   renderRefs();
   renderLog();
@@ -483,35 +491,58 @@ function setChildren(el, kids) {
   el.replaceChildren(frag);
 }
 
+/** 目前在歷史裡看的分支(ref 全名);'all' 時回傳空集合 */
+function shownRefs() {
+  if (S.filter === 'all') return new Set();
+  if (Array.isArray(S.filter)) return new Set(S.filter);
+  return new Set([curRef()].filter(Boolean));
+}
+
+/** 勾選 / 取消勾選一個分支(和其他勾選的分支一起看) */
+function toggleShown(name) {
+  const set = shownRefs();
+  if (set.has(name)) set.delete(name); else set.add(name);
+  setFilter([...set]);
+}
+
 function renderRefs() {
   const cur = S.head.detached ? null : S.head.branch;
-  const active = S.filter ?? curRef();
-  // 點一下:中間只看它的 commit,同時在下面跳出操作選單(合併、rebase、切換…);右鍵也可以
+  const active = shownRefs();
+  // 左鍵只決定中間看哪些分支:點一下 = 只看它;勾選框或 Ctrl / ⌘ + 點 = 加進來一起看
+  // 合併、rebase、切換、刪除…這些操作放在右鍵(或 ⋯ 按鈕、鍵盤的選單鍵 / Shift+F10)
   const refItem = (r, iconName) => {
     const isCur = r.type === 'branch' && r.short === cur;
+    const on = active.has(r.name);
+    const box = h('span', {
+      class: 'ref-check', role: 'checkbox', 'aria-checked': String(on),
+      title: on ? '取消勾選：不在歷史裡顯示這個分支' : '勾選：和其他勾選的分支一起顯示',
+    }, on && icon('check'));
+    box.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); toggleShown(r.name); });
+    box.addEventListener('dblclick', (e) => e.stopPropagation());
+    const more = h('button', { class: 'more', type: 'button', tabIndex: -1, title: '操作選單(也可以按右鍵)', 'aria-label': `${r.short} 的操作選單` }, icon('more'));
+    more.addEventListener('click', (e) => { e.stopPropagation(); refMenu(r, anchorOf(more)); });
     const li = h('li', {
-      class: [isCur && 'current', active === r.name && 'active'].filter(Boolean).join(' '),
+      class: [isCur && 'current', on && 'active'].filter(Boolean).join(' '),
       'data-ref': r.name, 'aria-haspopup': 'menu',
-      title: `${r.short}(${r.oid.slice(0, 7)})\n點一下：只看它的 commit，並打開操作選單${r.type === 'branch' && !isCur ? '\n點兩下：切換到這個分支' : ''}`,
+      title: `${r.short}(${r.oid.slice(0, 7)})\n點一下：只看它的 commit\n勾選框或 Ctrl+點：和其他分支一起看${r.type === 'branch' && !isCur ? '\n點兩下：切換到這個分支' : ''}\n右鍵：合併、rebase、開分支…`,
       ondblclick: () => { closeMenu(); if (r.type === 'branch' && !isCur) checkout(r.short); },
-    }, h('span', { class: 'ref-icon' }, icon(iconName)), h('span', { class: 'name' }, r.short),
-    isCur && h('span', { class: 'here' }, '目前'),
-    h('span', { class: 'more', 'aria-hidden': 'true' }, icon('more')));
+    }, box, h('span', { class: 'ref-icon' }, icon(iconName)), h('span', { class: 'name' }, r.short),
+    isCur && h('span', { class: 'here' }, '目前'), more);
     li.addEventListener('contextmenu', (e) => { e.preventDefault(); refMenu(r, { x: e.clientX, y: e.clientY }); });
-    return clickable(li, () => {
-      const at = anchorOf(li);
-      setFilter(isCur ? null : r.name);
-      refMenu(r, at);
+    li.addEventListener('keydown', (e) => {
+      if (e.target === li && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); refMenu(r, anchorOf(li)); }
     });
+    li.addEventListener('click', (e) => { if (e.ctrlKey || e.metaKey) { e.stopImmediatePropagation(); closeMenu(); toggleShown(r.name); } });
+    return clickable(li, () => { closeMenu(); setFilter(isCur ? null : [r.name]); });
   };
-  const all = clickable(h('li', { class: active === 'all' ? 'active' : '', title: '顯示所有分支的 commit' },
+  const all = clickable(h('li', { class: S.filter === 'all' ? 'active' : '', title: '顯示所有分支的 commit' },
     h('span', { class: 'ref-icon' }, icon('history')), h('span', { class: 'name all' }, '所有分支')), () => setFilter('all'));
   // 分支 / tag 很多時(Gitea 上幾萬個)只先畫一部分:全部畫會讓 DOM 很重,
   // 而且不能用 replaceChildren(...很長的陣列),展開成參數會超過呼叫堆疊(Maximum call stack size exceeded)
   const fill = (listId, refs, iconName, head = []) => {
     const n = S.refShow?.[listId] || REF_PAGE;
     const shown = refs.slice(0, n);
-    const must = refs.filter((r) => (r.type === 'branch' && r.short === cur) || r.name === active);
+    const must = refs.filter((r) => (r.type === 'branch' && r.short === cur) || active.has(r.name));
     for (const r of must) if (!shown.includes(r)) shown.unshift(r);
     const kids = [...head, ...shown.map((r) => refItem(r, iconName))];
     if (refs.length > n) {
@@ -529,7 +560,7 @@ function renderRefs() {
     $(countId).textContent = refs.length ? refs.length.toLocaleString() : '';
     $(detailsId).hidden = !refs.length;
     fill(listId, refs, iconName);
-    if (refs.some((r) => r.name === active)) $(detailsId).open = true;
+    if (refs.some((r) => active.has(r.name))) $(detailsId).open = true;
   };
   group('remote', 'remotes', 'n-remotes', 'grp-remotes', 'cloud');
   group('tag', 'tags', 'n-tags', 'grp-tags', 'tag');
@@ -1193,9 +1224,13 @@ function graphSvg(row, width, isHead) {
 function logRange() {
   const f = S.filter;
   if (f === 'all') return { starts: [S.head.oid, ...S.refs.filter((r) => r.type !== 'tag').map((r) => r.oid)], showWip: true, label: '所有分支' };
-  if (!f || f === curRef()) return { starts: [S.head.oid], showWip: true, label: branchLabel() };
-  const r = S.refs.find((x) => x.name === f);
-  return { starts: [r?.oid], showWip: false, label: r?.short || f };
+  if (!f) return { starts: [S.head.oid], showWip: true, label: branchLabel() };
+  // 勾選的幾個分支一起看;含目前分支時,未提交的變更也照樣顯示在最上面
+  const picked = f.map((n) => S.refs.find((x) => x.name === n)).filter(Boolean);
+  const withCur = f.includes(curRef());
+  const starts = picked.map((r) => r.oid);
+  if (withCur) starts.unshift(S.head.oid);
+  return { starts, showWip: withCur, label: picked.map((r) => r.short).join('、') || branchLabel() };
 }
 
 /** commit → 指向它的分支、標籤(只存資料;畫那一列時才建元素,分支很多時不用為看不到的 commit 建幾萬個標籤) */

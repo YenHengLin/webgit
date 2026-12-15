@@ -436,7 +436,12 @@ button.ghost-btn:hover { background: var(--hover); }
 .menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-hint { font-size: 11px; color: var(--faint); }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 6px; }
-.reflist li .more { display: inline-flex; color: var(--faint); opacity: 0; transition: opacity .15s; }
+.reflist li .more { display: inline-flex; color: var(--faint); opacity: 0; transition: opacity .15s; background: none; border: 0; padding: 2px; border-radius: var(--r-sm); cursor: pointer; }
+.reflist li .more:hover { color: var(--fg); background: var(--hover); }
+.reflist li .ref-check { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1.5px solid var(--faint); border-radius: 4px; color: var(--on-accent); }
+.reflist li .ref-check svg { width: 12px; height: 12px; }
+.reflist li .ref-check:hover { border-color: var(--accent); }
+.reflist li .ref-check[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
 .reflist li:hover .more, .reflist li:focus-visible .more, .reflist li.active .more { opacity: 1; }
 .reflist li .stash-name { font-family: var(--sans); }
 

@@ -148,7 +148,7 @@ try {
   check('按「捨棄修改」:檔案還原', (await pageRead('src/m5/f5.js')) === 'export const v5 = 5;\n');
   await page.evaluate(() => window.webgit.state.repo.createBranch('old-idea', window.webgit.state.head.oid));
   await page.evaluate(() => window.webgit.refresh()); await idle();
-  await page.locator('#branches li[data-ref="refs/heads/old-idea"]').click();
+  await page.locator('#branches li[data-ref="refs/heads/old-idea"]').click({ button: 'right' });
   await page.locator('#menu .menu-item', { hasText: '刪除分支' }).click();
   await page.waitForSelector('#dlg-op[open]');
   check('刪除分支:按鈕寫「刪除分支」', (await page.innerText('#op-ok')) === '刪除分支' && (await page.innerText('#op-title')).includes('old-idea'));
