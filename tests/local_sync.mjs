@@ -101,6 +101,37 @@ try {
   G(me, 'branch -q --set-upstream-to=origin/main'); G(me, 'remote remove lib');
   await sync.pull();
 
+  console.log('== 選分支 Fetch');
+  const REFS = () => G(me, 'for-each-ref --format="%(refname)" refs/remotes/origin').split('\n');
+  const ro = (b) => G(me, `rev-parse refs/remotes/origin/${b}`), rb = (b) => G(bare, `rev-parse ${b}`);
+  G(peer, 'pull -q --no-rebase');
+  for (const b of ['feat-a', 'feat-b']) { G(peer, `branch ${b}`); G(peer, `push -q origin ${b}`); }
+  G(me, 'fetch -q origin'); G(me, 'branch -q feat-a origin/feat-a');
+  let rbs = await sync.remoteBranches();
+  const names = rbs.branches.map((b) => b.name).sort().join(',');
+  check('remoteBranches:列出本機記得的遠端分支(不含 HEAD)', rbs.remote === 'origin' && rbs.upstream === 'main' && names === 'feat-a,feat-b,main', JSON.stringify(rbs));
+  check('remoteBranches:本機有的分支標 local', rbs.branches.every((b) => b.local === (b.name !== 'feat-b')), JSON.stringify(rbs.branches));
+  G(peer, 'checkout -q feat-a'); commit(peer, 'fa.txt', 'fa', 'feat-a 2'); G(peer, 'push -q origin feat-a');
+  G(peer, 'checkout -q main'); commit(peer, 'p4.txt', 'p4', 'peer 4'); G(peer, 'push -q');
+  G(peer, 'branch feat-c'); G(peer, 'push -q origin feat-c'); G(peer, 'push -q origin --delete feat-b');
+  const before = REFS().join(',');
+  const ls = (await sync.lsRemoteBranches()).sort().join(',');
+  check('lsRemoteBranches:問遠端最新的分支(有新的 feat-c、沒有已刪的 feat-b)', ls === 'feat-a,feat-c,main', ls);
+  check('lsRemoteBranches 不會改本機的 refs', REFS().join(',') === before);
+  let fr = await sync.fetch({ branches: ['main', 'feat-a'], prune: ['feat-b'] });
+  check('只抓勾選的:main、feat-a 更新', ro('main') === rb('main') && ro('feat-a') === rb('feat-a'), JSON.stringify(fr));
+  check('沒勾的 feat-c 沒抓進來', !REFS().includes('refs/remotes/origin/feat-c'), REFS().join(','));
+  check('遠端已刪的 feat-b 從本機記錄移除', !REFS().includes('refs/remotes/origin/feat-b') && fr.gone.includes('feat-b'), JSON.stringify(fr));
+  G(me, `update-ref refs/remotes/origin/old-x ${ro('main')}`);
+  fr = await sync.fetch({ branches: ['old-x', 'feat-c'] });
+  check('勾到遠端已經沒有的分支:自動略過並移除本機記錄,其他照抓', fr.gone.includes('old-x') && !REFS().includes('refs/remotes/origin/old-x') && ro('feat-c') === rb('feat-c'), JSON.stringify(fr));
+  fr = await sync.fetch({ branches: ['--upload-pack=touch x', 'a:b', 'main'] });
+  check('不合法的名稱不會變成選項或 refspec', fr.branches.join(',') === 'main', JSON.stringify(fr));
+  G(peer, 'branch feat-d'); G(peer, 'push -q origin feat-d'); commit(peer, 'p5.txt', 'p5', 'peer 5'); G(peer, 'push -q');
+  const pl = await sync.pull();
+  check('Pull 只抓 upstream 那個分支(新的 feat-d 沒進來)', pl.type === 'ff' && G(me, 'rev-parse HEAD') === rb('main') && !REFS().includes('refs/remotes/origin/feat-d'), JSON.stringify(pl) + REFS().join(','));
+  G(me, 'branch -qD feat-a');
+
   console.log('== 路徑含空白與中文、單引號');
   const odd = `${root}/我的 專案's dir`;
   sh(`git clone -q '${bare}' "${odd}" 2>/dev/null`);

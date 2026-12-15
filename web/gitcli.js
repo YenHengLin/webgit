@@ -9,6 +9,8 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const ZERO = '0'.repeat(40);
 const isOid = (s) => /^[0-9a-f]{40}$/.test(s || '');
+/** 能放進 refspec 的遠端分支名稱(不會被當成選項、沒有 : * 等特殊字元) */
+const isRemoteBranchName = (b) => typeof b === 'string' && isValidBranchName(b);
 /** 每個指令都加:路徑不轉義、不上色、不提示 */
 const BASE = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'advice.detachedHead=false', '-c', 'status.renames=false'];
 /** log / readCommit 用的格式:一個欄位一行,最後是完整訊息 */
@@ -563,20 +565,76 @@ export class CliRepo {
    * 用目前分支 upstream 所在的 remote;沒有 upstream 時用 origin(沒有 origin 就第一個),和 push 預設的對象相同。
    * 不用 --all:專案加了別的專案 / 別人 fork 當 remote 時(Gitea 常見),會把它們的分支全部抓進來。
    */
-  async fetch() {
+  async fetch({ branches = null, prune = [] } = {}) {
+    const { remote } = await this.fetchTarget();
+    if (!branches) {
+      const r = await this.git(['fetch', '--prune', remote], { check: false });
+      if (r.code) throw new GitError(explainRemote(r.err, '抓取'));
+      this.commits.clear();
+      return { type: 'fetched', remote };
+    }
+    // 只抓指定的分支:+refs/heads/X:refs/remotes/<remote>/X;遠端已經沒有的分支,把本機記的那份刪掉(= 只對它們 --prune)
+    const gone = new Set(prune.filter(isRemoteBranchName));
+    let want = [...new Set(branches)].filter((b) => isRemoteBranchName(b) && !gone.has(b));
+    for (let tries = 0; want.length && tries < 10; tries++) {
+      const r = await this.git(['fetch', remote, ...want.map((b) => `+refs/heads/${b}:refs/remotes/${remote}/${b}`)], { check: false });
+      if (!r.code) break;
+      const missing = [...r.err.matchAll(/couldn't find remote ref (?:refs\/heads\/)?(\S+)/g)].map((m) => m[1]);
+      if (!missing.length) throw new GitError(explainRemote(r.err, '抓取'));
+      missing.forEach((b) => gone.add(b));
+      want = want.filter((b) => !gone.has(b));
+    }
+    for (const b of gone) await this.git(['update-ref', '-d', `refs/remotes/${remote}/${b}`], { check: false });
+    this.commits.clear();
+    return { type: 'fetched', remote, branches: want, gone: [...gone] };
+  }
+
+  /**
+   * Fetch 的對象:目前分支 upstream 所在的 remote,沒有就 origin(再沒有就第一個)。
+   * upstream:目前分支在遠端對應的分支名稱(例如 main),沒有 upstream 時是 null。
+   */
+  async fetchTarget() {
     const rs = await this.remotes();
     if (!rs.length) throw new GitError(explainRemote('No remote repository specified', '抓取'));
     const head = await this.head();
-    let remote = null;
+    let remote = null, upstream = null;
     if (!head.detached) {
-      const c = await this.git(['config', '--get', `branch.${head.branch}.remote`], { check: false });
-      remote = c.code ? null : c.text().trim();
+      const c = await this.git(['config', '--get-regexp', `^branch\\.${head.branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(remote|merge)$`], { check: false });
+      for (const l of c.text().split('\n').filter(Boolean)) {
+        const [k, v] = [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)];
+        if (k.endsWith('.remote')) remote = v;
+        else if (v.startsWith('refs/heads/')) upstream = v.slice(11);
+      }
     }
-    if (!remote || remote === '.' || !rs.includes(remote)) remote = rs.includes('origin') ? 'origin' : rs[0];
-    const r = await this.git(['fetch', '--prune', remote], { check: false });
+    if (!remote || remote === '.' || !rs.includes(remote)) { remote = rs.includes('origin') ? 'origin' : rs[0]; upstream = null; }
+    return { remote, upstream, branch: head.detached ? null : head.branch };
+  }
+
+  /**
+   * 本機記得的遠端分支(上次 fetch 留下的 refs/remotes/<remote>/*),不連網。
+   * 回傳 {remote, upstream, branches:[{name, local}]};local = 本機有同名分支或追蹤它的分支。
+   */
+  async remoteBranches() {
+    const t = await this.fetchTarget();
+    const r = await this.git(['for-each-ref', '--format=%(refname)', `refs/remotes/${t.remote}/`], { check: false });
+    const pre = `refs/remotes/${t.remote}/`;
+    const names = r.text().split('\n').filter((l) => l.startsWith(pre)).map((l) => l.slice(pre.length)).filter((n) => n !== 'HEAD');
+    const loc = await this.git(['for-each-ref', '--format=%(refname:short)%00%(upstream)', 'refs/heads/'], { check: false });
+    const local = new Set();
+    for (const l of loc.text().split('\n').filter(Boolean)) {
+      const [name, up] = l.split('\0');
+      local.add(name);
+      if (up.startsWith(pre)) local.add(up.slice(pre.length));
+    }
+    return { ...t, branches: names.map((name) => ({ name, local: local.has(name) })) };
+  }
+
+  /** 向遠端問目前有哪些分支(git ls-remote --heads),要連網 */
+  async lsRemoteBranches() {
+    const { remote } = await this.fetchTarget();
+    const r = await this.git(['ls-remote', '--heads', remote], { check: false });
     if (r.code) throw new GitError(explainRemote(r.err, '抓取'));
-    this.commits.clear();
-    return { type: 'fetched', remote };
+    return r.text().split('\n').map((l) => l.split('\t')[1] || '').filter((x) => x.startsWith('refs/heads/')).map((x) => x.slice(11));
   }
 
   /**
@@ -587,7 +645,9 @@ export class CliRepo {
     await this._checkClean('Pull');
     const info = await this.syncInfo();
     if (!info.upstream) throw new GitError(info.detached ? '目前不在任何分支上,不能 Pull。' : explainRemote('no upstream', 'Pull') + '\n請先 Push(會自動建立 upstream),或在遠端執行 git branch --set-upstream-to=origin/<分支>。');
-    await this.fetch();
+    // 只抓 upstream 那一個分支:Pull 用不到其他分支,遠端分支很多時(Gitea 上大家的分支都在同一個 repo)省很多
+    const t = await this.fetchTarget();
+    await this.fetch(t.upstream ? { branches: [t.upstream] } : {});
     const after = await this.syncInfo();
     if (after.gone) throw new GitError(`upstream ${after.upstream} 在遠端已經不存在(被刪除了)。`);
     if (!after.behind) return { type: 'up-to-date', ahead: after.ahead };

@@ -47,6 +47,7 @@ try {
   await page.exposeFunction('n_remove', (p) => fs.rmSync(abs(p), { recursive: true }));
   await page.exposeFunction('n_list', (p) => { try { return fs.readdirSync(abs(p), { withFileTypes: true }).map((e) => ({ name: e.name, kind: e.isDirectory() ? 'dir' : 'file' })); } catch { return []; } });
   await page.exposeFunction('n_stat', (p) => { try { const s = fs.statSync(abs(p)); return s.isFile() ? { size: s.size, mtimeMs: s.mtimeMs } : null; } catch { return null; } });
+  const openPage = async () => {
   await page.goto(`http://localhost:${PORT}/`);
   await page.waitForFunction("document.getElementById('wasm-state').textContent.startsWith('已載入')");
   await page.evaluate(() => {
@@ -60,6 +61,8 @@ try {
     return window.webgit.openWithFs(window.bridgeFs, 'me');
   });
   await page.waitForSelector('#app:not([hidden])');
+  };
+  await openPage();
   const seq = () => page.evaluate('window.webgit.state.opSeq || 0');
   let last = 0;
   const settle = async () => { await page.waitForFunction(`(window.webgit.state.opSeq || 0) > ${last}`, null, { timeout: 30000 }); last = await seq(); await page.waitForTimeout(150); };
@@ -82,9 +85,58 @@ try {
   check('填對路徑後 Push 成功:遠端收到', G(bare, 'rev-parse main') === G(me, 'rev-parse HEAD'));
   check('出現 ahead/behind 標記 ↑0 ↓0', (await badge()) === '↑0 ↓0', await badge());
 
-  G(peer, 'pull -q --no-rebase'); commit(peer, 'p1.txt', 'p1', 'peer 1'); G(peer, 'push -q');
-  await page.click('#btn-fetch'); await settle();
-  check('Fetch:↓1', (await badge()) === '↑0 ↓1', await badge());
+  console.log('== Fetch 選分支');
+  // 遠端有很多分支(像 Gitea 上大家的分支都推到同一個 repo):me 之前抓過 feat-a / feat-b / old,本機有 feat-a
+  G(peer, 'pull -q --no-rebase');
+  for (const b of ['feat-a', 'feat-b', 'old']) { G(peer, `branch ${b}`); G(peer, `push -q origin ${b}`); }
+  G(me, 'fetch -q origin'); G(me, 'branch -q feat-a origin/feat-a');
+  commit(peer, 'p1.txt', 'p1', 'peer 1'); G(peer, 'push -q');
+  G(peer, 'checkout -q feat-b'); commit(peer, 'fb.txt', 'fb', 'feat-b 2'); G(peer, 'push -q origin feat-b'); G(peer, 'checkout -q main');
+  G(peer, 'branch feat-c'); G(peer, 'push -q origin feat-c'); G(peer, 'push -q origin --delete old');
+  const ro = (b) => { try { return G(me, `rev-parse -q --verify refs/remotes/origin/${b}`); } catch { return ''; } };
+  const featB = ro('feat-b');
+  const rows = () => page.$$eval('#fetch-list li[data-name]', (ls) => ls.map((l) => ({ name: l.dataset.name, on: l.querySelector('input').checked, dis: l.querySelector('input').disabled, cls: l.className, text: l.textContent })));
+  await page.click('#btn-fetch');
+  await page.waitForSelector('#dlg-fetch[open]');
+  let rs = await rows();
+  check('按 Fetch 先列出本機記得的分支(不連網,還看不到新的 feat-c)', rs.map((r) => r.name).sort().join(',') === 'feat-a,feat-b,main,old', JSON.stringify(rs));
+  check('本機有的(main、feat-a)預設勾起來,其他沒勾', rs.filter((r) => r.on).map((r) => r.name).sort().join(',') === 'feat-a,main', JSON.stringify(rs));
+  check('upstream 排第一個並標示', rs[0].name === 'main' && /upstream/.test(rs[0].text), rs[0].text);
+  check('按鈕寫出要抓幾個', (await page.innerText('#fetch-ok')).includes('(2)'), await page.innerText('#fetch-ok'));
+  await page.click('#fetch-refresh');
+  await page.waitForSelector('#fetch-list li[data-name="feat-c"]');
+  rs = await rows();
+  const byName = Object.fromEntries(rs.map((r) => [r.name, r]));
+  check('按「重新整理」:遠端新的分支出現並標「新」、預設不勾', /新/.test(byName['feat-c'].text) && !byName['feat-c'].on, JSON.stringify(byName['feat-c']));
+  check('遠端已刪的分支標「遠端已刪除」、不能勾', byName.old.cls.includes('gone') && byName.old.dis && !byName.old.on, JSON.stringify(byName.old));
+  check('重新整理不會抓任何東西', ro('feat-c') === '' && ro('feat-b') === featB);
+  await page.fill('#fetch-filter', 'feat');
+  check('篩選分支', (await rows()).map((r) => r.name).sort().join(',') === 'feat-a,feat-b,feat-c');
+  await page.fill('#fetch-filter', '');
+  await page.check('#fetch-list li[data-name="feat-c"] input');
+  fs.mkdirSync(path.join(here, 'screenshots'), { recursive: true });
+  await page.locator('#dlg-fetch').screenshot({ path: path.join(here, 'screenshots', '12-fetch-branches.png') });
+  check('勾選後數字更新', (await page.innerText('#fetch-ok')).includes('(3)'), await page.innerText('#fetch-ok'));
+  await page.click('#fetch-ok'); await settle();
+  check('只抓勾選的:main 有新 commit(↓1)、feat-c 抓進來', (await badge()) === '↑0 ↓1' && ro('feat-c') === G(bare, 'rev-parse feat-c'), await badge());
+  check('沒勾的 feat-b 沒有更新', ro('feat-b') === featB);
+  check('遠端已刪的 old 從本機移除', ro('old') === '');
+  const toast = await page.textContent('#toast');
+  check('完成訊息寫出抓了幾個分支、移除了哪些', /3 個分支/.test(toast) && /old/.test(toast), toast);
+  check('選擇記在這個 repo', (await page.evaluate("localStorage.getItem('webgit.fetchsel.me')")) === JSON.stringify(['main', 'feat-a', 'feat-c']), await page.evaluate("localStorage.getItem('webgit.fetchsel.me')"));
+
+  await page.reload(); await openPage(); last = await seq();
+  await page.click('#btn-fetch');
+  await page.waitForSelector('#dlg-fetch[open]');
+  rs = await rows();
+  check('重新打開這個 repo:沿用上次勾的分支', rs.filter((r) => r.on).map((r) => r.name).sort().join(',') === 'feat-a,feat-c,main', JSON.stringify(rs));
+  await page.keyboard.press('Escape');
+  check('按 Esc 取消:什麼都不抓', !(await page.isVisible('#dlg-fetch')) && ro('feat-b') === featB);
+  await page.click('#btn-fetch');
+  await page.waitForSelector('#dlg-fetch[open]');
+  await page.click('#fetch-everything'); await settle();
+  check('「全部抓取」:沒勾的 feat-b 也更新了', ro('feat-b') === G(bare, 'rev-parse feat-b'));
+  check('「全部抓取」不改記住的選擇', (await page.evaluate("localStorage.getItem('webgit.fetchsel.me')")) === JSON.stringify(['main', 'feat-a', 'feat-c']));
   await page.click('#btn-pull'); await settle();
   check('Pull:快轉、工作目錄有新檔案', fs.existsSync(`${me}/p1.txt`) && (await badge()) === '↑0 ↓0', await badge());
   check('Pull 後 git status 乾淨、fsck 通過', G(me, 'status --porcelain') === '' && !/error|fatal/i.test(G(me, 'fsck')));

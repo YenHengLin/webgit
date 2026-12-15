@@ -55,6 +55,12 @@ try {
   await repo.fetch();
   info = await repo.syncInfo();
   check('fetch 後 behind 1、本機分支沒動', info.behind === 1 && G(me, 'rev-parse HEAD') !== G(bare, 'rev-parse main') && G(me, 'rev-parse origin/main') === G(bare, 'rev-parse main'), JSON.stringify(info));
+  console.log('== 選分支 fetch(主機上的 git)');
+  G(me, `update-ref refs/remotes/origin/nope-x ${G(me, 'rev-parse HEAD')}`);
+  const fx = await repo.fetch({ branches: ['main', 'nope-x'] });
+  check('勾到遠端沒有的分支:略過並移除本機記錄', fx.gone.includes('nope-x') && fx.branches.join() === 'main' && !G(me, 'for-each-ref refs/remotes/origin/nope-x'), JSON.stringify(fx));
+  const rbs = await repo.remoteBranches();
+  check('remoteBranches / lsRemoteBranches 可用', rbs.upstream === 'main' && rbs.branches.some((b) => b.name === 'main' && b.local) && (await repo.lsRemoteBranches()).includes('main'), JSON.stringify(rbs));
 
   console.log('== push 被拒(non-fast-forward)');
   commit(me, 'm2.txt', 'm2', 'mine 2');

@@ -187,6 +187,20 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-fetch" aria-labelledby="fetch-title">
+    <form method="dialog">
+      <h2 id="fetch-title">Fetch</h2>
+      <p id="fetch-note" class="muted small"></p>
+      <div class="fetch-tools">
+        <label class="search"><i data-icon="search"></i><input id="fetch-filter" type="search" placeholder="篩選分支" aria-label="篩選分支" autocomplete="off" spellcheck="false"></label>
+        <button type="button" id="fetch-refresh" class="small-btn" title="向遠端取得最新的分支清單(要連網)"><i data-icon="refresh"></i> 重新整理</button>
+      </div>
+      <div class="fetch-sel"><span id="fetch-count" class="muted small"></span><span class="fetch-sel-btns"><button type="button" id="fetch-all-on" class="small-btn ghost">全選</button><button type="button" id="fetch-all-off" class="small-btn ghost">全不選</button></span></div>
+      <ul id="fetch-list" class="fetch-list" aria-label="要抓取的分支"></ul>
+      <div class="dlg-row"><button value="cancel" class="ghost" formnovalidate>取消</button><button id="fetch-everything" value="all" class="ghost-btn">全部抓取</button><button id="fetch-ok" value="ok" class="primary">抓取勾選的分支</button></div>
+    </form>
+  </dialog>
+
   <div id="menu" class="ctx-menu" role="menu" hidden></div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 

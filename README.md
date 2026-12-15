@@ -51,7 +51,7 @@ SSH mode needs `serve.py`.
 - **解衝突**:合併、rebase、cherry-pick 遇到衝突時逐處選擇要哪一邊,可繼續 / 略過 / 放棄
 
 - **SSH 遠端**:輸入 `帳號@主機:/路徑`,直接開 Linux 主機上的 repo(遠端只需要 git,由遠端的 git 計算狀態、歷史與合併)
-- **Fetch / Pull / Push(SSH 遠端、本機資料夾)**:頂部顯示 `↑ahead ↓behind`,Pull 可快轉 / 合併 / rebase,衝突沿用解衝突介面,被拒絕或需要認證時顯示中文說明
+- **Fetch / Pull / Push(SSH 遠端、本機資料夾)**:Fetch 可以選要抓哪些分支(遠端分支很多時不用全部抓),頂部顯示 `↑ahead ↓behind`,Pull 可快轉 / 合併 / rebase,衝突沿用解衝突介面,被拒絕或需要認證時顯示中文說明
 
 本機資料夾的檔案全程留在你的電腦,沒有任何伺服器端程式。
 

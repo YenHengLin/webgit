@@ -50,6 +50,8 @@ try {
   const seq = () => page.evaluate('window.webgit.state.opSeq || 0');
   let last = 0;
   const settle = async () => { await page.waitForFunction(`(window.webgit.state.opSeq || 0) > ${last}`, null, { timeout: 30000 }); last = await seq(); await page.waitForTimeout(100); };
+  // Fetch 會先跳出選分支的對話框(upstream 預設勾著),按「抓取勾選的分支」
+  const doFetch = async () => { await page.click('#btn-fetch'); await page.waitForSelector('#dlg-fetch[open]'); await page.click('#fetch-ok'); await settle(); };
   const refreshNow = async () => { await page.click('#btn-refresh'); await page.waitForTimeout(600); };
 
   await page.waitForFunction("document.querySelector('#sync-badge').textContent.trim() !== ''");
@@ -65,7 +67,7 @@ try {
   check('Push 後出現成功提示', /Push 完成/.test(await page.textContent('#toast')), await page.textContent('#toast'));
 
   G(peer, 'pull -q --no-rebase'); commit(peer, 'p1.txt', 'p1', 'peer 1'); G(peer, 'push -q');
-  await page.click('#btn-fetch'); await settle();
+  await doFetch();
   check('按 Fetch:標記 ↓1', (await badge()) === '↑0 ↓1', await badge());
   await page.click('#btn-pull'); await settle();
   check('按 Pull:快轉到遠端、標記 ↑0 ↓0', G(me, 'rev-parse HEAD') === G(bare, 'rev-parse main') && (await badge()) === '↑0 ↓0', await badge());
@@ -79,7 +81,7 @@ try {
   check('Push 被拒:顯示中文說明', /被拒絕/.test(t) && /Pull/.test(t), t);
 
   // 分岔 → Pull 跳出選擇對話框(合併)
-  await page.click('#btn-fetch'); await settle();
+  await doFetch();
   check('分岔:標記 ↑1 ↓1', (await badge()) === '↑1 ↓1', await badge());
   await page.click('#btn-pull');
   await page.waitForSelector('#dlg-op[open]');

@@ -291,6 +291,24 @@ dialog h2 { font-size: 17px; margin-bottom: 6px; }
 dialog label:not(.check) { display: flex; flex-direction: column; gap: 5px; margin: 14px 0; font-size: 13px; font-weight: 500; }
 dialog label.check { margin: 4px 0 0; }
 .field-err { color: var(--del); font-size: 12px; margin: -8px 0 8px; }
+#dlg-fetch { width: min(560px, calc(100vw - 32px)); }
+#dlg-fetch label.search { flex-direction: row; align-items: center; gap: 8px; margin: 0; font-weight: 400; }
+#fetch-note.err { color: var(--del); }
+.fetch-tools { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.fetch-tools .search { flex: 1; min-width: 0; margin: 0; }
+.fetch-tools .small-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; }
+.fetch-sel { display: flex; justify-content: space-between; align-items: center; margin: 10px 0 4px; }
+.fetch-list { list-style: none; margin: 0; padding: 4px; max-height: min(46vh, 380px); overflow: auto; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); }
+.fetch-list li label.check { display: flex; align-items: center; gap: 8px; margin: 0; padding: 5px 8px; border-radius: var(--r-sm); font-size: 13px; cursor: pointer; }
+.fetch-list li label.check:hover { background: var(--hover); }
+.fetch-list .bname { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fetch-list .tag { flex: none; font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.fetch-list .tag.new { color: var(--add); border-color: color-mix(in srgb, var(--add) 45%, transparent); }
+.fetch-list .tag.gone { color: var(--del); border-color: color-mix(in srgb, var(--del) 45%, transparent); }
+.fetch-list li.gone .bname { text-decoration: line-through; color: var(--muted); }
+.fetch-list .empty { padding: 14px 8px; color: var(--muted); font-size: 13px; }
+button.ghost-btn { background: transparent; border-color: var(--line-strong); color: var(--fg); }
+button.ghost-btn:hover { background: var(--hover); }
 .dlg-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 /* toast */

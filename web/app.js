@@ -1560,16 +1560,112 @@ async function doRebase(r) {
       : x.type === 'ff' ? `${cur} 沒有自己的 commit，已直接移到 ${r.short}。` : `Rebase 完成：重新套用了 ${x.count} 個 commit。`);
 }
 
+// ---- Fetch 選分支:先列出本機記得的遠端分支(不連網),按「重新整理」才問遠端;選擇依 repo 記住
+const fetchSelKey = () => `webgit.fetchsel.${S.recentId || S.name}`;
+const loadFetchSel = () => { try { const v = JSON.parse(localStorage.getItem(fetchSelKey()) || 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
+const saveFetchSel = (a) => { try { localStorage.setItem(fetchSelKey(), JSON.stringify(a)); } catch { /* 無痕模式 */ } };
+const FETCH_LIST_MAX = 500; // 分支很多(Gitea 上幾千個)時只畫前 500 個,其他用篩選找
+
+/** 回傳 {all:true}(全部抓取)、{branches, prune}(只抓勾選的)或 null(取消) */
+async function pickFetchBranches(sr) {
+  const info = await busy('讀取遠端分支…', () => sr.remoteBranches());
+  if (!info) return null;
+  const { remote, upstream } = info;
+  const saved = loadFetchSel();
+  const items = new Map(info.branches.map((b) => [b.name, { ...b, state: '' }]));
+  for (const n of [upstream, ...(saved || [])]) if (n && !items.has(n)) items.set(n, { name: n, local: n === upstream, state: '' });
+  for (const b of items.values()) b.on = saved ? saved.includes(b.name) : b.local || b.name === upstream;
+  // 順序:upstream、本機有的、其他(字母順);打開 / 重新整理時排一次,勾選時不跳動
+  let order = [];
+  const sortItems = () => {
+    const rank = (b) => (b.name === upstream ? 0 : b.local ? 1 : b.state === 'gone' ? 3 : 2);
+    order = [...items.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  };
+  sortItems();
+  const dlg = $('dlg-fetch'), list = $('fetch-list'), filter = $('fetch-filter'), note = $('fetch-note');
+  $('fetch-title').textContent = `Fetch:從 ${remote} 抓哪些分支`;
+  const setNote = (t, err = false) => { note.textContent = t; note.classList.toggle('err', err); };
+  setNote(`清單是上次 Fetch 時記下的 ${remote} 分支(沒有連網)。要看遠端最新有哪些分支,按「重新整理」。`);
+  filter.value = '';
+  const visible = () => { const q = filter.value.trim().toLowerCase(); return order.filter((b) => !q || b.name.toLowerCase().includes(q)); };
+  const count = () => {
+    const n = order.filter((b) => b.on && b.state !== 'gone').length;
+    $('fetch-count').textContent = `已勾 ${n} 個 / 共 ${order.filter((b) => b.state !== 'gone').length} 個分支`;
+    $('fetch-ok').textContent = n ? `抓取勾選的分支(${n})` : '抓取勾選的分支';
+    $('fetch-ok').disabled = !n;
+  };
+  const render = () => {
+    list.replaceChildren();
+    const vis = visible();
+    if (!order.length) list.append(h('li', { class: 'empty' }, `還沒有記下任何 ${remote} 的分支。按「重新整理」向遠端取得清單,或直接按「全部抓取」。`));
+    else if (!vis.length) list.append(h('li', { class: 'empty' }, `沒有符合「${filter.value.trim()}」的分支`));
+    for (const b of vis.slice(0, FETCH_LIST_MAX)) {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = b.on && b.state !== 'gone';
+      cb.disabled = b.state === 'gone';
+      cb.dataset.name = b.name;
+      cb.onchange = () => { b.on = cb.checked; count(); };
+      const tags = [];
+      if (b.name === upstream) tags.push(h('span', { class: 'tag' }, '目前分支的 upstream'));
+      else if (b.local) tags.push(h('span', { class: 'tag' }, '本機有'));
+      if (b.state === 'new') tags.push(h('span', { class: 'tag new' }, '新'));
+      if (b.state === 'gone') tags.push(h('span', { class: 'tag gone' }, '遠端已刪除'));
+      list.append(h('li', { class: b.state, 'data-name': b.name }, h('label', { class: 'check' }, cb, h('span', { class: 'bname', title: b.name }, b.name), ...tags)));
+    }
+    if (vis.length > FETCH_LIST_MAX) list.append(h('li', { class: 'empty' }, `還有 ${vis.length - FETCH_LIST_MAX} 個分支沒列出,請用上面的篩選找`));
+    count();
+  };
+  filter.oninput = render;
+  filter.onkeydown = (e) => { if (e.key === 'Enter') e.preventDefault(); };
+  const setAll = (on) => { for (const b of visible()) if (b.state !== 'gone') b.on = on; render(); };
+  $('fetch-all-on').onclick = () => setAll(true);
+  $('fetch-all-off').onclick = () => setAll(false);
+  const rb = $('fetch-refresh');
+  rb.disabled = false;
+  rb.onclick = async () => {
+    rb.disabled = true;
+    setNote(`向 ${remote} 取得分支清單…`);
+    try {
+      const names = await sr.lsRemoteBranches();
+      const there = new Set(names);
+      for (const b of items.values()) { b.state = there.has(b.name) ? (b.state === 'new' ? 'new' : '') : 'gone'; if (b.state === 'gone') b.on = false; }
+      for (const n of names) if (!items.has(n)) items.set(n, { name: n, local: false, state: 'new', on: false });
+      const nNew = [...items.values()].filter((b) => b.state === 'new').length, nGone = [...items.values()].filter((b) => b.state === 'gone').length;
+      setNote(`已向 ${remote} 取得最新的清單:${names.length} 個分支${nNew ? `,新的 ${nNew} 個(標「新」)` : ''}${nGone ? `,遠端已刪除 ${nGone} 個(Fetch 時會從本機移除)` : ''}。`);
+      sortItems();
+      render();
+    } catch (e) {
+      setNote(e.message, true);
+    } finally { rb.disabled = false; }
+  };
+  render();
+  dlg.returnValue = '';
+  const how = await new Promise((resolve) => {
+    dlg.onclose = () => resolve(dlg.returnValue);
+    dlg.showModal();
+    ($('fetch-ok').disabled ? $('fetch-everything') : $('fetch-ok')).focus();
+  });
+  if (how === 'all') return { all: true };
+  if (how !== 'ok') return null;
+  const branches = order.filter((b) => b.on && b.state !== 'gone').map((b) => b.name);
+  saveFetchSel(branches);
+  return { branches, prune: order.filter((b) => b.state === 'gone').map((b) => b.name) };
+}
+
 async function doFetch() {
   const sr = await syncer();
   if (!sr) return;
-  const f = await busy('Fetch 中…', () => sr.fetch());
+  const pick = await pickFetchBranches(sr);
+  if (!pick) return;
+  const f = await busy(pick.all ? 'Fetch 中…' : `Fetch ${pick.branches.length} 個分支…`, () => sr.fetch(pick.all ? {} : pick));
   S.view = S.view?.kind === 'wip' ? S.view : null;
   await refresh();
-  const sy = S.sync, from = f?.remote ? `(${f.remote})` : '';
+  const sy = S.sync;
+  const from = f?.remote ? `(${f.remote}${f.branches ? `,${f.branches.length} 個分支` : ''})` : '';
+  const gone = f?.gone?.length ? `\n遠端已刪除、從本機移除:${f.gone.join('、')}` : '';
   S.opSeq = (S.opSeq || 0) + 1;
-  if (sy?.upstream && !sy.gone) toast(sy.behind ? `Fetch 完成${from}:遠端有 ${sy.behind} 個新的 commit,可以按 Pull。` : `Fetch 完成${from}:遠端沒有新的 commit。`, 'ok');
-  else if (f) toast(`Fetch 完成${from}。`, 'ok');
+  if (sy?.upstream && !sy.gone) toast((sy.behind ? `Fetch 完成${from}:遠端有 ${sy.behind} 個新的 commit,可以按 Pull。` : `Fetch 完成${from}:目前分支沒有新的 commit。`) + gone, 'ok');
+  else if (f) toast(`Fetch 完成${from}。${gone}`, 'ok');
 }
 
 async function doPull() {
