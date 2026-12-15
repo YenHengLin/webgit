@@ -630,7 +630,7 @@ function fileSection(title, entries, actionLabel, action, emptyText, cls) {
   return h('section', { class: `fsec ${cls}` },
     h('div', { class: 'fsec-head' },
       h('h3', {}, title, h('span', { class: 'n' }, entries.length || '')),
-      entries.length > 0 && h('button', { class: 'ghost small-btn', onclick: action }, actionLabel)),
+      entries.length > 0 && action && h('button', { class: 'ghost small-btn', onclick: action }, actionLabel)),
     h('ul', { class: 'files' }, entries.length ? entries.slice(0, 2000).map(fileLi) : h('li', { class: 'empty' }, emptyText),
       entries.length > 2000 && h('li', { class: 'empty' }, `還有 ${entries.length - 2000} 個檔案沒有列出`)));
 }
@@ -638,6 +638,7 @@ function fileSection(title, entries, actionLabel, action, emptyText, cls) {
 function renderWipPane() {
   const staged = stagedEntries(), changes = changeEntries();
   const canStash = wipCount() > 0 && !S.op && !!S.head.oid;
+  $('sel-head').hidden = false;
   $('sel-head').replaceChildren(
     h('div', { class: 'sel-title-row' },
       h('div', { class: 'sel-title' }, '未提交的變更'),
@@ -693,6 +694,17 @@ async function renderCommitPane(oid) {
   S.commitChanges = changes;
   const [title, ...rest] = c.message.split('\n');
   const body = rest.join('\n').trim();
+  $('commit-form').hidden = true;
+  const empty = c.parents.length > 1 ? '這是 merge commit，相對於第一個 parent 沒有檔案變更。' : '這個 commit 沒有檔案變更。';
+  if (!stash) {
+    // 一般的 commit:標題、作者、hash 和操作按鈕都已經在中間的歷史裡(點了會往下展開),左欄只列檔案
+    $('sel-head').hidden = true;
+    $('sel-head').replaceChildren();
+    $('files').replaceChildren(fileSection('改過的檔案', changes.map((ch) => ({ area: 'commit', path: ch.path, st: ch.status })), null, null, empty, 'commit'));
+    return changes.map((ch) => ({ area: 'commit', path: ch.path }));
+  }
+  // stash 不在中間的歷史裡:說明和「套用 / 刪除」放在左上
+  $('sel-head').hidden = false;
   $('sel-head').replaceChildren(
     stash ? h('div', { class: 'sel-kicker' }, icon('archive'), `${stash.name} · 收起來的修改`) : '',
     h('div', { class: 'sel-title', title: c.message }, stash ? stashText(stash) : title),
@@ -706,10 +718,9 @@ async function renderCommitPane(oid) {
       ? [h('button', { class: 'small-btn', title: '套用並刪除這個 stash(pop)', onclick: () => doStashApply(stash, true) }, icon('unarchive'), '套用並刪除'),
         h('button', { class: 'small-btn danger', title: '刪除這個 stash', onclick: () => doStashDrop(stash) }, icon('trash'), '刪除')]
       : commitActions(c).map((a) => h('button', { class: 'small-btn', title: a.title || a.label, disabled: a.disabled, onclick: a.run }, icon(a.icon), a.short || a.label))));
-  $('commit-form').hidden = true;
   $('files').replaceChildren(h('ul', { class: 'files' }, changes.length
     ? changes.map((ch) => fileLi({ area: 'commit', path: ch.path, st: ch.status }))
-    : h('li', { class: 'empty' }, c.parents.length > 1 ? '這是 merge commit，相對於第一個 parent 沒有檔案變更。' : '這個 commit 沒有檔案變更。')));
+    : h('li', { class: 'empty' }, empty)));
   return changes.map((ch) => ({ area: 'commit', path: ch.path }));
 }
 
@@ -1432,8 +1443,6 @@ function relTime(t) {
 /** 在選取的 commit 下面插入完整訊息與操作按鈕;線圖的線穿過展開區,看起來是連續的 */
 function placeDetail() {
   placeDetailRow();
-  // 中間已經展開完整說明與操作按鈕:左上只留一行標題,不重複顯示,檔案清單也不會被長說明擠下去
-  $('sel-head').classList.toggle('compact', !!$('log').querySelector('.row-detail'));
 }
 
 function placeDetailRow() {
@@ -2131,7 +2140,7 @@ startDrag($('gut-center'), 'center');
 // 左欄:commit 說明區和檔案清單之間可以上下拖曳(說明很長時拉大,檔案清單跟著變小)
 const HEAD_MIN = 56;
 function applyHeadSize() {
-  const on = S.view?.kind === 'commit';
+  const on = S.view?.kind === 'commit' && !$('sel-head').hidden; // 只剩 stash 有左上的說明區
   $('gut-head').hidden = !on;
   const sh = $('sel-head');
   const paneH = sh.parentElement.clientHeight;

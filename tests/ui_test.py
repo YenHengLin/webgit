@@ -294,9 +294,10 @@ def main():
 
         # 點 commit:左邊變成它的檔案,右邊 diff
         page.locator("#log .row", has_text="改 b").click()
-        page.wait_for_function("document.querySelector('#sel-head .sel-title').textContent === '改 b'")
+        page.wait_for_function("document.querySelector('#files .fsec-head h3')?.textContent.startsWith('改過的檔案')")
         idle()
-        check("點 commit:左邊顯示它的標題與檔案", "src/app.js" in page.inner_text("#files") and not page.is_visible("#commit-form"))
+        check("點 commit:左邊只列它改過的檔案(標題、作者已經在中間的歷史裡,不重複)", "src/app.js" in page.inner_text("#files") and not page.is_visible("#commit-form")
+              and not page.is_visible("#sel-head") and "改 b" not in page.inner_text("#files"))
         check("點 commit:右邊直接顯示 diff", "src/app.js" in page.inner_text("#diff-file") and page.locator("#diff table").count() > 0)
         # 舊 commit 的檔案是唯讀的:不能有暫存/捨棄按鈕,點兩下與空白鍵也不能動到工作目錄
         (repo / "src/app.js").write_text("// 還沒 commit 的修改\n", encoding="utf-8")
@@ -501,7 +502,7 @@ def main():
         page.wait_for_timeout(200)
         page.screenshot(path=str(SHOTS / "7-inline-detail.png"))
 
-        # 2) 長說明的 commit:展開區顯示全文;左邊說明區可以往下拖大、檔案清單變小;再點一次收合
+        # 2) 長說明的 commit:展開區顯示全文;左邊不重複顯示說明;再點一次收合
         long_body = "\n".join(f"第 {i} 行說明:這次改動的背景與細節" for i in range(1, 16))
         wtext("long.txt", "x\n"); git(repo, "add", "."); git(repo, "commit", "-qm", f"一個說明很長的 commit\n\n{long_body}")
         refresh_ui()
@@ -509,24 +510,13 @@ def main():
         page.wait_for_selector("#log .row-detail .rd-body")
         idle()
         check("展開區顯示完整的多行說明", "第 15 行說明" in page.inner_text("#log .row-detail .rd-body"))
-        check("commit 檢視才有上下拖曳把手", page.is_visible("#gut-head"))
-        h0 = page.evaluate("document.getElementById('sel-head').getBoundingClientRect().height")
-        f0 = page.evaluate("document.getElementById('files').getBoundingClientRect().height")
-        gb = page.locator("#gut-head").bounding_box()
-        page.mouse.move(gb["x"] + 100, gb["y"] + gb["height"] / 2)
-        page.mouse.down(); page.mouse.move(gb["x"] + 100, gb["y"] + 200, steps=8); page.mouse.up()
-        h1 = page.evaluate("document.getElementById('sel-head').getBoundingClientRect().height")
-        f1 = page.evaluate("document.getElementById('files').getBoundingClientRect().height")
-        check("往下拖:說明區變高、檔案清單變矮", h1 > h0 + 150 and f1 < f0 - 150, (h0, h1, f0, f1))
-        check("拖大後左邊也看得到完整說明", page.is_visible("#sel-head .sel-body") and "第 15 行說明" in page.inner_text("#sel-head .sel-body"))
+        check("左邊不重複顯示說明、沒有說明區的拖曳把手,檔案清單從左欄上方開始", not page.is_visible("#sel-head") and not page.is_visible("#gut-head")
+              and "第 15 行說明" not in page.inner_text("#files") and "long.txt" in page.inner_text("#files"))
         page.screenshot(path=str(SHOTS / "7b-long-commit.png"))
         page.locator("#log .row", has_text="一個說明很長的 commit").click()
-        check("再點一次同一個 commit:收合說明", page.locator("#log .row-detail").count() == 0)
-        page.dblclick("#gut-head")
-        h2 = page.evaluate("document.getElementById('sel-head').getBoundingClientRect().height")
-        check("雙擊把手:說明區還原(不再是拖出來的高度)", h2 < h1 and page.evaluate("!document.getElementById('sel-head').classList.contains('sized') && !document.getElementById('sel-head').style.height"), (h1, h2))
+        check("再點一次同一個 commit:收合說明,左邊仍然只有檔案", page.locator("#log .row-detail").count() == 0 and not page.is_visible("#sel-head") and "long.txt" in page.inner_text("#files"))
         page.click("#wip-row"); idle()
-        check("回到未提交的變更:沒有拖曳把手", not page.is_visible("#gut-head"))
+        check("回到未提交的變更:左上顯示「未提交的變更」", page.is_visible("#sel-head") and "未提交的變更" in page.inner_text("#sel-head") and not page.is_visible("#gut-head"))
 
         # 3) cherry-pick:看所有分支,在別的分支的 commit 上按右鍵
         git(repo, "checkout", "-qb", "hotfix", "main")
@@ -653,6 +643,7 @@ def main():
         page.wait_for_function("document.querySelector('#sel-head .sel-kicker')?.textContent.includes('stash@{0}')")
         idle()
         check("點 stash:左邊顯示它改了哪些檔案(含收起來的新檔案),並跳出選單", "README.md" in page.inner_text("#files") and "scratch.txt" in page.inner_text("#files") and "套用並刪除" in page.inner_text("#menu"), page.inner_text("#files"))
+        check("stash 不在歷史裡:左上保留說明與「套用並刪除 / 刪除」按鈕", page.is_visible("#sel-head") and "套用並刪除" in page.inner_text("#sel-head .sel-actions") and page.is_visible("#gut-head"))
         page.wait_for_timeout(200)
         page.screenshot(path=str(SHOTS / "9-stash.png"))
         seq = page.evaluate("window.webgit.state.opSeq || 0")

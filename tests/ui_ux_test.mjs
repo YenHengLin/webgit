@@ -156,21 +156,20 @@ try {
   await page.waitForFunction(() => !document.querySelector('#branches li[data-ref="refs/heads/old-idea"]')); await idle();
   check('按「刪除分支」:分支刪掉了', !(await page.evaluate(() => window.webgit.state.refs.some((r) => r.short === 'old-idea'))));
 
-  // ---------- 4. 點 commit:說明只在中間展開一份,左上只留一行
+  // ---------- 4. 點 commit:說明只在中間展開一份,左欄只列檔案
   console.log('== commit 說明不重複');
   const rowOf = (msg) => page.locator('#log .row[data-oid]', { hasText: msg }).first();
   const filesTop = () => page.evaluate(() => document.getElementById('files').getBoundingClientRect().top);
   await rowOf('改第 30 次').click();
   await page.waitForSelector('.row-detail'); await idle();
   check('中間展開了完整說明與操作按鈕', (await page.innerText('.row-detail')).includes('第 30 次的說明') && (await page.locator('.row-detail .rd-acts button').count()) === 5);
-  check('左上只留一行標題:不重複說明、不重複按鈕', (await page.getAttribute('#sel-head', 'class')).includes('compact') && !(await page.isVisible('#sel-head .sel-body')) && !(await page.isVisible('#sel-head .sel-actions')) && (await page.isVisible('#sel-head .sel-title')));
-  const compactTop = await filesTop();
+  const paneTop = () => page.evaluate(() => document.querySelector('.files-pane').getBoundingClientRect().top);
+  check('左欄不重複顯示 commit 的標題、說明和按鈕,只列檔案', !(await page.isVisible('#sel-head')) && !(await page.innerText('#files')).includes('第 30 次的說明')
+    && (await page.innerText('#files .fsec-head h3')).startsWith('改過的檔案'));
+  check('檔案清單從左欄下半部的最上面開始', (await filesTop()) - (await paneTop()) < 4, JSON.stringify([await paneTop(), await filesTop()]));
   await rowOf('改第 30 次').click(); // 再點一次 = 收合
   await page.waitForFunction(() => !document.querySelector('.row-detail'));
-  check('收合中間的說明:左上改顯示完整說明', !(await page.getAttribute('#sel-head', 'class')).includes('compact') && (await page.isVisible('#sel-head .sel-body')));
-  const acts = await page.$$eval('#sel-head .sel-actions button', (bs) => bs.map((b) => b.textContent.trim()));
-  check('左上的按鈕有文字(不是只有圖示)', eq(acts, ['Cherry-pick', 'Revert', '開分支', 'Checkout', '複製 hash']), JSON.stringify(acts));
-  check('展開時左上比較矮,檔案清單往上', compactTop < (await filesTop()), JSON.stringify([compactTop, await filesTop()]));
+  check('收合中間的說明:左欄仍然只列檔案', !(await page.isVisible('#sel-head')) && (await page.innerText('#files')).includes('src/'));
 
   // ---------- 5. 歷史清單用鍵盤移動
   console.log('== 歷史用鍵盤移動');
