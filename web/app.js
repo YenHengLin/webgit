@@ -564,7 +564,7 @@ function renderRefs() {
   };
   group('remote', 'remotes', 'n-remotes', 'grp-remotes', 'cloud');
   group('tag', 'tags', 'n-tags', 'grp-tags', 'tag');
-  // stash:點一下看內容並打開選單(套用 / 刪除)
+  // stash:點一下只看內容;套用 / 刪除放在右鍵(或 ⋯ 按鈕、選單鍵 / Shift+F10),和分支一樣
   const st = S.stashes;
   $('n-stash').textContent = st.length || '';
   $('grp-stash').hidden = !st.length;
@@ -573,10 +573,16 @@ function renderRefs() {
   setChildren($('stashes'), st.map((s) => {
     const li = h('li', {
       class: S.view?.kind === 'commit' && S.view.oid === s.oid ? 'active' : '', 'data-stash': s.index, 'aria-haspopup': 'menu',
-      title: `${s.name}\n${s.message}\n點一下：看內容，並打開選單(套用 / 刪除)`,
-    }, h('span', { class: 'ref-icon' }, icon('archive')), h('span', { class: 'name stash-name' }, stashText(s)), h('span', { class: 'more', 'aria-hidden': 'true' }, icon('more')));
+      title: `${s.name}\n${s.message}\n點一下：看內容\n右鍵：套用 / 刪除`,
+    });
+    const more = h('button', { class: 'more', type: 'button', tabIndex: -1, title: '套用 / 刪除(也可以按右鍵)', 'aria-label': `${s.name} 的操作選單` }, icon('more'));
+    more.addEventListener('click', (e) => { e.stopPropagation(); stashMenu(s, anchorOf(more)); });
+    li.append(h('span', { class: 'ref-icon' }, icon('archive')), h('span', { class: 'name stash-name' }, stashText(s)), more);
     li.addEventListener('contextmenu', (e) => { e.preventDefault(); stashMenu(s, { x: e.clientX, y: e.clientY }); });
-    return clickable(li, () => { const at = anchorOf(li); selectCommit(s.oid); stashMenu(s, at); });
+    li.addEventListener('keydown', (e) => {
+      if (e.target === li && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); stashMenu(s, anchorOf(li)); }
+    });
+    return clickable(li, () => { closeMenu(); selectCommit(s.oid); });
   }));
 }
 
