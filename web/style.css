@@ -191,6 +191,9 @@ body.resizing iframe, body.resizing .detail, body.resizing .center { pointer-eve
 .files { list-style: none; margin: 0; padding: 4px; max-height: 30vh; overflow: auto; }
 .files li { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 4px 0 8px; border-radius: var(--r-sm); font-size: 13px; cursor: pointer; }
 .files li:hover { background: var(--hover); }
+.files li.more-files { flex-wrap: wrap; gap: 6px; padding: 6px 8px; cursor: default; color: var(--muted); font-size: 12px; }
+.files li.more-files:hover { background: none; }
+.files li.more-files .more-files-text { flex-basis: 100%; }
 .files li.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 /* 路徑:整段放在 rtl 容器裡,過長時從左邊(資料夾)截斷並顯示「…」,檔名永遠看得到;
    內層用 ltr + isolate,避免斜線等標點跑位。保持行內排版,複製出來的文字不會斷行。 */

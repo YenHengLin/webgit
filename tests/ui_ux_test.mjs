@@ -311,6 +311,50 @@ try {
   await page.setViewportSize({ width: 1400, height: 860 });
   await pageWrite('.git/config', cfg);
 
+  // ---------- 11. 很多檔案:先列 2,000 個,底下可以「再顯示」或「全部列出」(變更 / stash 都一樣)
+  console.log('== 很多檔案');
+  const N = 4500;
+  await page.evaluate(async (n) => {
+    const fs = window.webgit.state.fs;
+    for (let i = 0; i < n; i++) await fs.write(`many/d${i % 30}/g${i}.txt`, new TextEncoder().encode(`g${i}\n`));
+  }, N);
+  await page.evaluate(() => window.webgit.refresh()); await idle();
+  await page.click('#wip-row'); await idle();
+  const changesUl = '#files .fsec.changes ul.files';
+  const listed = (sel) => page.$$eval(`${sel} > li[data-path]`, (x) => x.length);
+  check('4,500 個新檔:標題寫 4500,先列 2,000 個', (await page.innerText('#files .fsec.changes .fsec-head .n')) === String(N) && (await listed(changesUl)) === 2000,
+    JSON.stringify([await page.innerText('#files .fsec.changes .fsec-head .n'), await listed(changesUl)]));
+  check('底下寫還有幾個沒列出,並有「再顯示」「全部列出」', (await page.innerText(`${changesUl} .more-files`)).includes('還有 2,500 個檔案沒有列出')
+    && (await page.locator(`${changesUl} .more-files button`, { hasText: '再顯示 2,000 個' }).count()) === 1 && (await page.locator(`${changesUl} .more-files button`, { hasText: '全部列出' }).count()) === 1,
+    await page.innerText(`${changesUl} .more-files`));
+  await page.locator(`${changesUl} .more-files button`, { hasText: '再顯示' }).click();
+  check('按「再顯示」:多列 2,000 個', (await listed(changesUl)) === 4000 && (await page.innerText(`${changesUl} .more-files`)).includes('還有 500 個'));
+  check('剩不到一批時只有「再顯示 500 個」', (await page.locator(`${changesUl} .more-files button`).allInnerTexts()).join('|') === '再顯示 500 個');
+  await page.locator(`${changesUl} .more-files button`).click();
+  check('全部列完:沒有「還有…沒列出」', (await listed(changesUl)) === N && !(await page.locator(`${changesUl} .more-files`).count()));
+  const lastPath = await page.$$eval(`${changesUl} > li[data-path]`, (x) => x.at(-1).dataset.path);
+  await page.locator(`#files li[data-path="${lastPath}"]`).click(); await idle();
+  check('最後一個檔案點得到、右邊顯示它的 diff', (await page.innerText('#diff-file')).includes(lastPath.split('/').pop()), [lastPath, await page.innerText('#diff-file')].join(' / '));
+  await page.evaluate(() => window.webgit.refresh()); await idle();
+  check('重新整理後保留已經展開的數量', (await listed(changesUl)) === N);
+  // stash 起來:stash 的檔案清單一樣可以展開
+  await page.evaluate(() => window.webgit.state.repo.stashPush('很多檔案', { includeUntracked: true }));
+  await page.evaluate(() => window.webgit.refresh()); await idle();
+  const openStash = async () => {
+    await page.locator('#stashes li').first().click();
+    await page.waitForFunction(() => document.querySelector('#sel-head .sel-kicker')?.textContent.includes('stash@{0}')); await idle();
+  };
+  await openStash();
+  check('看 stash:同樣先列 2,000 個', (await listed('#files ul.files')) === 2000 && (await page.innerText('#files .more-files')).includes('還有 2,500 個'), String(await listed('#files ul.files')));
+  await page.locator('#files .more-files').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(here, 'screenshots', '13-many-files.png') });
+  await page.locator('#files .more-files button', { hasText: '全部列出' }).click();
+  check('stash 按「全部列出」:4,500 個都列出', (await listed('#files ul.files')) === N);
+  await page.click('#wip-row'); await idle();
+  await openStash();
+  check('換去看別的再回來看 stash:回到只列 2,000 個', (await listed('#files ul.files')) === 2000);
+  await page.evaluate(() => window.webgit.state.repo.stashDrop?.(0));
+
   check('沒有頁面錯誤、沒有瀏覽器內建的對話框', errors.length === 0, errors.join('\n'));
 } finally {
   await browser.close();

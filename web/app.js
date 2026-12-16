@@ -663,13 +663,44 @@ function fileLi(e) {
   return clickable(li, () => selectFile(e.area, e.path));
 }
 
+// 檔案很多時(幾千個)先列 FILE_PAGE 個,避免 DOM 太重;底下可以「再顯示」一批或「全部列出」
+// 已經展開的數量記在 S.fileShow[cls](同一個畫面重畫時保留,換看別的 commit / stash 時重設)
+const FILE_PAGE = 2000, FILE_MORE = 2000;
+function fileList(entries, emptyText, cls) {
+  const ul = h('ul', { class: 'files' });
+  if (!entries.length) { ul.append(h('li', { class: 'empty' }, emptyText)); return ul; }
+  S.fileShow ??= {};
+  let shown = 0;
+  const add = (n) => {
+    ul.querySelector(':scope > li.more-files')?.remove();
+    const end = Math.min(entries.length, shown + n);
+    const frag = document.createDocumentFragment();
+    for (let i = shown; i < end; i++) frag.append(fileLi(entries[i]));
+    ul.append(frag);
+    shown = end;
+    S.fileShow[cls] = Math.max(shown, FILE_PAGE);
+    const rest = entries.length - shown;
+    if (rest <= 0) return;
+    const btn = (label, k, title) => h('button', { class: 'small-btn', type: 'button', title, onclick: (e) => {
+      e.stopPropagation();
+      add(k);
+      if (S.sel) ul.querySelectorAll('li[data-path]').forEach((li) => li.classList.toggle('sel', li.dataset.area === S.sel.area && li.dataset.path === S.sel.path));
+    } }, label);
+    ul.append(h('li', { class: 'more-files' },
+      h('span', { class: 'more-files-text' }, `還有 ${rest.toLocaleString()} 個檔案沒有列出`),
+      btn(`再顯示 ${Math.min(FILE_MORE, rest).toLocaleString()} 個`, FILE_MORE, '多列一批'),
+      rest > FILE_MORE && btn('全部列出', Infinity, '一次列出全部(檔案很多時會慢一點)')));
+  };
+  add(S.fileShow[cls] || FILE_PAGE);
+  return ul;
+}
+
 function fileSection(title, entries, actionLabel, action, emptyText, cls) {
   return h('section', { class: `fsec ${cls}` },
     h('div', { class: 'fsec-head' },
       h('h3', {}, title, h('span', { class: 'n' }, entries.length || '')),
       entries.length > 0 && action && h('button', { class: 'ghost small-btn', onclick: action }, actionLabel)),
-    h('ul', { class: 'files' }, entries.length ? entries.slice(0, 2000).map(fileLi) : h('li', { class: 'empty' }, emptyText),
-      entries.length > 2000 && h('li', { class: 'empty' }, `還有 ${entries.length - 2000} 個檔案沒有列出`)));
+    fileList(entries, emptyText, cls));
 }
 
 function renderWipPane() {
@@ -755,14 +786,14 @@ async function renderCommitPane(oid) {
       ? [h('button', { class: 'small-btn', title: '套用並刪除這個 stash(pop)', onclick: () => doStashApply(stash, true) }, icon('unarchive'), '套用並刪除'),
         h('button', { class: 'small-btn danger', title: '刪除這個 stash', onclick: () => doStashDrop(stash) }, icon('trash'), '刪除')]
       : commitActions(c).map((a) => h('button', { class: 'small-btn', title: a.title || a.label, disabled: a.disabled, onclick: a.run }, icon(a.icon), a.short || a.label))));
-  $('files').replaceChildren(h('ul', { class: 'files' }, changes.length
-    ? changes.map((ch) => fileLi({ area: 'commit', path: ch.path, st: ch.status }))
-    : h('li', { class: 'empty' }, empty)));
+  $('files').replaceChildren(fileList(changes.map((ch) => ({ area: 'commit', path: ch.path, st: ch.status })), empty, 'stash'));
   return changes.map((ch) => ({ area: 'commit', path: ch.path }));
 }
 
 /** 依目前選取(未提交的變更 / 某個 commit)更新左下的檔案與右邊的 diff */
 async function renderSelection() {
+  const showKey = S.view?.kind === 'commit' ? S.view.oid : 'wip'; // 換看別的 commit / stash:檔案清單回到只列前 FILE_PAGE 個
+  if (S.fileShowKey !== showKey) { S.fileShow = {}; S.fileShowKey = showKey; }
   $('wip-row').classList.toggle('sel', S.view.kind === 'wip');
   document.querySelectorAll('#log .row').forEach((r) => r.classList.toggle('sel', S.view.kind === 'commit' && r.dataset.oid === S.view.oid));
   document.querySelectorAll('#stashes li').forEach((li) => li.classList.toggle('active', S.view.kind === 'commit' && S.stashes[li.dataset.stash]?.oid === S.view.oid));
