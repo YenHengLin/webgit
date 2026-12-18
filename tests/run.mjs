@@ -11,6 +11,7 @@ import { nodeFs } from './nodefs.mjs';
 import { parseConflicts, applyChoices, conflictCount, hasMarkers } from '../web/conflict.js';
 import { searchFixture, searchQueries, expectedSearch, searchAll } from './search_fixture.mjs';
 import { partialStatusCases } from './status_partial.mjs';
+import { parseAttributes, attrsFor } from '../web/attributes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const core = await loadCore(await fs.readFile(path.join(here, '../web/webgit_core.wasm')));
@@ -225,6 +226,14 @@ async function attributesCases() {
   check('fsck', fsckOk(dir));
   repo.close();
   for (const d of [dir, twin]) await fs.rm(d, { recursive: true, force: true });
+
+  // 資料夾名稱含正規表達式特殊字元時要原樣比對(c++ 以前會丟 Nothing to repeat)
+  for (const base of ['c++', 'foo(1)', 'a.b']) {
+    let a, err = '';
+    try { a = attrsFor(parseAttributes('*.txt text', base), `${base}/x.txt`); } catch (e) { err = e.message; }
+    check(`資料夾 ${base}/ 的 .gitattributes 套用到自己的檔案`, a?.text === true, err || JSON.stringify(a));
+  }
+  check('資料夾 a.b/ 的規則不會誤套到 aXb/', attrsFor(parseAttributes('*.txt text', 'a.b'), 'aXb/x.txt').text === undefined);
 }
 
 /** 驗收回報的三個寫入錯誤:取消暫存刪除、submodule gitlink、merge 中 commit */

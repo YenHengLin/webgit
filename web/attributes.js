@@ -23,7 +23,7 @@ export function parseAttributes(text, base = '') {
     if (!Object.keys(attrs).length) continue;
     const anchored = pattern.includes('/');
     const body = globToRegex(pattern.replace(/^\//, ''));
-    const prefix = base ? base.replace(/[.+^${}()|[\]\*?]/g, '\$&') + '/' : '';
+    const prefix = base ? base.replace(/[.+^${}()|[\]\\*?]/g, '\\$&') + '/' : '';
     const re = new RegExp('^' + prefix + (anchored ? '' : '(?:.*/)?') + body + '$');
     rules.push({ re, attrs });
   }
