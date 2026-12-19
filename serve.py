@@ -45,13 +45,11 @@ def parse_target(target):
     t = target.strip()
     if t.startswith("local:"):  # 本機資料夾:不經 ssh,直接在本機執行(給 File System Access 模式的 Fetch / Pull / Push 用)
         return "", None, t[6:].strip().replace("\\", "/") or "."
-    m = re.match(r"^ssh://([^/:]+)(?::(\d+))?(/.*)?$", t)
-    if m:
-        return m.group(1), m.group(2), m.group(3) or "."
-    m = re.match(r"^([^:/\s]+):(.*)$", t)
-    if not m:
+    m = re.match(r"^ssh://([^/:]+)(?::(\d+))?(/.*)?$", t) or re.match(r"^([^:/\s]+):()(.*)$", t)
+    # 主機名稱用 - 開頭會被 ssh 當成選項(例如 -oProxyCommand=... 會在本機執行程式,同 CVE-2017-1000117)
+    if not m or m.group(1).startswith("-"):
         raise SshError("格式是 使用者@主機:/路徑,例如 me@192.168.1.10:/home/me/project")
-    return m.group(1), None, m.group(2) or "."
+    return m.group(1), m.group(2) or None, m.group(3) or "."
 
 
 def denied_code(stderr, password):
@@ -248,7 +246,7 @@ def ssh_command(host, port, remote, password=None):
                "WEBGIT_PW": password, "DISPLAY": os.environ.get("DISPLAY", ":0")}
     if port:
         cmd += ["-p", port]
-    return cmd + [host, remote], env
+    return cmd + ["--", host, remote], env  # -- 之後一定是主機名稱,不會被當成選項
 
 
 class Session:
@@ -415,7 +413,7 @@ assert "'" not in INSTALL_KEY
 def local_key(host, port):
     """找這台主機會用的金鑰(ssh -G 列出的順序);都沒有就產生一把 ed25519。回傳 (公鑰檔, 是否新產生)"""
     ssh = shutil.which("ssh")
-    cmd = [ssh, "-G"] + json.loads(os.environ.get("WEBGIT_SSH_OPTS") or "[]") + (["-p", port] if port else []) + [host]
+    cmd = [ssh, "-G"] + json.loads(os.environ.get("WEBGIT_SSH_OPTS") or "[]") + (["-p", port] if port else []) + ["--", host]
     out = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                          creationflags=NO_WINDOW, timeout=15).stdout
     files = []
