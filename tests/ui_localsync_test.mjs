@@ -67,13 +67,14 @@ try {
   let last = 0;
   const settle = async () => { await page.waitForFunction(`(window.webgit.state.opSeq || 0) > ${last}`, null, { timeout: 30000 }); last = await seq(); await page.waitForTimeout(150); };
   const badge = async () => (await page.textContent('#sync-badge')).trim();
+  const syncMenu = async (label) => { await page.click('#btn-sync-more'); await page.locator('#menu .menu-item', { hasText: label }).click(); };
   const answer = async (p) => { await page.waitForSelector('#dlg-op[open]'); await page.fill('#op-input', p); await page.click('#op-ok'); };
 
-  check('本機資料夾 + serve.py:顯示 Fetch / Pull / Push', await page.isVisible('#btn-fetch') && await page.isVisible('#btn-push'));
+  check('本機資料夾 + serve.py:顯示「同步」按鈕', await page.isVisible('#btn-sync') && await page.isVisible('#btn-sync-more'));
   check('還沒設定路徑:不顯示 ahead/behind 標記', !(await page.isVisible('#sync-badge')));
 
   commit(me, 'm1.txt', 'm1', 'mine 1');
-  await page.click('#btn-push');
+  await syncMenu('Push');
   await page.waitForSelector('#dlg-op[open]');
   const filled = await page.inputValue('#op-input');
   check('第一次同步:自動找到這個資料夾的路徑並填好(同名但 commit 不同的不算)', path.resolve(filled) === path.resolve(me) && (await page.innerText('#op-ok')) === '使用這個路徑', JSON.stringify([filled, await page.innerText('#op-body')]));
@@ -96,7 +97,7 @@ try {
   const ro = (b) => { try { return G(me, `rev-parse -q --verify refs/remotes/origin/${b}`); } catch { return ''; } };
   const featB = ro('feat-b');
   const rows = () => page.$$eval('#fetch-list li[data-name]', (ls) => ls.map((l) => ({ name: l.dataset.name, on: l.querySelector('input').checked, dis: l.querySelector('input').disabled, cls: l.className, text: l.textContent })));
-  await page.click('#btn-fetch');
+  await syncMenu('Fetch');
   await page.waitForSelector('#dlg-fetch[open]');
   let rs = await rows();
   check('按 Fetch 先列出本機記得的分支(不連網,還看不到新的 feat-c)', rs.map((r) => r.name).sort().join(',') === 'feat-a,feat-b,main,old', JSON.stringify(rs));
@@ -126,18 +127,18 @@ try {
   check('選擇記在這個 repo', (await page.evaluate("localStorage.getItem('webgit.fetchsel.me')")) === JSON.stringify(['main', 'feat-a', 'feat-c']), await page.evaluate("localStorage.getItem('webgit.fetchsel.me')"));
 
   await page.reload(); await openPage(); last = await seq();
-  await page.click('#btn-fetch');
+  await syncMenu('Fetch');
   await page.waitForSelector('#dlg-fetch[open]');
   rs = await rows();
   check('重新打開這個 repo:沿用上次勾的分支', rs.filter((r) => r.on).map((r) => r.name).sort().join(',') === 'feat-a,feat-c,main', JSON.stringify(rs));
   await page.keyboard.press('Escape');
   check('按 Esc 取消:什麼都不抓', !(await page.isVisible('#dlg-fetch')) && ro('feat-b') === featB);
-  await page.click('#btn-fetch');
+  await syncMenu('Fetch');
   await page.waitForSelector('#dlg-fetch[open]');
   await page.click('#fetch-everything'); await settle();
   check('「全部抓取」:沒勾的 feat-b 也更新了', ro('feat-b') === G(bare, 'rev-parse feat-b'));
   check('「全部抓取」不改記住的選擇', (await page.evaluate("localStorage.getItem('webgit.fetchsel.me')")) === JSON.stringify(['main', 'feat-a', 'feat-c']));
-  await page.click('#btn-pull'); await settle();
+  await syncMenu('Pull'); await settle();
   check('Pull:快轉、工作目錄有新檔案', fs.existsSync(`${me}/p1.txt`) && (await badge()) === '↑0 ↓0', await badge());
   check('Pull 後 git status 乾淨、fsck 通過', G(me, 'status --porcelain') === '' && !/error|fatal/i.test(G(me, 'fsck')));
   check('沒有頁面錯誤', errors.length === 0, errors.join('\n'));

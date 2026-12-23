@@ -262,7 +262,7 @@ try {
   check('沒有設定遠端:不顯示 Fetch / Pull / Push', await page.isHidden('#sync-group'));
   const cfg = await pageRead('.git/config');
   await pageWrite('.git/config', `${cfg}[remote "origin"]\n\turl = https://example.invalid/ux.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
-  check('命令列加了 remote 之後重新整理:出現 Fetch / Pull / Push', await page.isVisible('#btn-fetch') && await page.isVisible('#btn-push'));
+  check('命令列加了 remote 之後重新整理:出現「同步」', await page.isVisible('#btn-sync'));
   await pageWrite('.git/config', cfg);
   check('拿掉 remote:又隱藏', await page.isHidden('#sync-group'));
 
@@ -306,7 +306,7 @@ try {
     const r = await header();
     check(`${w}px:頂端按鈕都是一行、沒有水平捲軸`, r.tallest <= 34 && r.headerH <= 52 && !r.overflow, JSON.stringify(r));
     if (w === 900) await page.screenshot({ path: path.join(here, 'screenshots', '11-narrow-header.png'), clip: { x: 0, y: 0, width: 900, height: 120 } });
-    if (w === 700) check('700px:只剩圖示的按鈕仍有名稱', ['Fetch', 'Pull', 'Push', '重新整理', '設定'].every((n) => r.names.some((x) => x.includes(n))), JSON.stringify(r.names));
+    if (w === 700) check('700px:只剩圖示的按鈕仍有名稱', ['同步', '重新整理', '設定'].every((n) => r.names.some((x) => x.includes(n))), JSON.stringify(r.names));
   }
   await page.setViewportSize({ width: 1400, height: 860 });
   await pageWrite('.git/config', cfg);
@@ -354,6 +354,25 @@ try {
   await openStash();
   check('換去看別的再回來看 stash:回到只列 2,000 個', (await listed('#files ul.files')) === 2000);
   await page.evaluate(() => window.webgit.state.repo.stashDrop?.(0));
+
+  // ---------- 12. 把資料夾拖進視窗就開啟
+  console.log('== 拖曳開啟');
+  const fire = (type, kind) => page.evaluate(async ([type, kind]) => {
+    const opfs = await navigator.storage.getDirectory();
+    const dir = await opfs.getDirectoryHandle('ux');
+    const file = await dir.getFileHandle('new1.txt').catch(() => null);
+    const e = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'dataTransfer', { value: { types: ['Files'], items: [{ kind: 'file', getAsFileSystemHandle: async () => (kind === 'dir' ? dir : file || dir) }] } });
+    window.dispatchEvent(e);
+  }, [type, kind]);
+  await fire('dragenter', 'dir');
+  check('拖進視窗:顯示「放開就開啟這個資料夾」', await page.isVisible('#drop-hint'));
+  await fire('dragleave', 'dir');
+  check('拖出去:提示消失', await page.isHidden('#drop-hint'));
+  await page.evaluate(() => { window.webgit.state.name = '別的'; document.getElementById('repo-name').textContent = '別的'; });
+  await fire('drop', 'dir');
+  await page.waitForFunction(() => document.getElementById('repo-name').textContent === 'ux'); await idle();
+  check('放開資料夾:開啟這個專案', (await page.textContent('#repo-name')) === 'ux' && (await page.isHidden('#drop-hint')));
 
   check('沒有頁面錯誤、沒有瀏覽器內建的對話框', errors.length === 0, errors.join('\n'));
 } finally {

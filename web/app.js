@@ -23,6 +23,7 @@ const ICONS = {
   folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+  sync: '<path d="M7 7h10l-3-3"/><path d="M17 17H7l3 3"/>',
   settings: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   minus: '<path d="M5 12h14"/>',
@@ -422,14 +423,16 @@ function renderHeader() {
   renderOpBanner();
 }
 
-/** ahead / behind 標記與 Fetch / Pull / Push 按鈕 */
+/** 同步按鈕:上面的 ahead / behind 標記;個別的 Fetch / Pull / Push 在 ▾ 選單 */
 function renderSync() {
   const sy = S.sync, b = $('sync-badge');
-  // 本機資料夾:專案沒有設定任何遠端(git remote)時,Fetch / Pull / Push 沒有對象,不顯示
+  // 本機資料夾:專案沒有設定任何遠端(git remote)時,同步沒有對象,不顯示
   const hasRemote = Object.keys(S.repo?.config || {}).some((k) => /^remote\..+\.url$/.test(k));
   $('sync-group').hidden = !sy && !(S.bridge && hasRemote);
   b.hidden = !sy;
-  if (!sy) { $('btn-push').disabled = $('btn-pull').disabled = false; return; }
+  $('btn-sync').disabled = !!sy?.detached;
+  $('btn-sync').classList.toggle('pending', !!(sy && !sy.detached && (sy.ahead || sy.behind || !sy.upstream || sy.gone)));
+  if (!sy) { $('btn-sync').title = '同步:抓取遠端的新 commit 合併進來,再把你的 commit 推上去'; return; }
   let text, cls = '', tip;
   if (sy.detached) { text = '無分支'; tip = '目前不在任何分支上,不能 Pull / Push'; }
   else if (!sy.upstream) { text = '未推送'; cls = 'warn'; tip = '這個分支還沒有對應的遠端分支(upstream);按 Push 會建立'; }
@@ -442,8 +445,72 @@ function renderSync() {
   b.textContent = text;
   b.className = `sync-badge ${cls}`;
   b.title = tip;
-  $('btn-push').disabled = !!sy.detached;
-  $('btn-pull').disabled = !!sy.detached || !sy.upstream || !!sy.gone;
+  $('btn-sync').title = sy.detached ? '目前不在任何分支上,不能同步'
+    : !sy.upstream || sy.gone ? `同步:把 ${sy.branch || branchLabel()} 推到遠端並建立對應的遠端分支`
+      : `同步:${tip}\n按一下會抓取 ${sy.upstream} 的新 commit 合併進來,再把你的 commit 推上去`;
+}
+
+/** ▾:個別執行 Fetch / Pull / Push(進階) */
+function syncMenu(at) {
+  const sy = S.sync;
+  openMenu(at, '同步', [
+    { icon: 'cloud', label: 'Fetch(選擇分支)…', title: '從遠端抓最新的 commit,不改動你的分支', run: doFetch },
+    { icon: 'down', label: 'Pull', title: '抓取並把遠端的更新合併進目前分支', disabled: !!sy && (!!sy.detached || !sy.upstream || !!sy.gone), run: doPull },
+    { icon: 'up', label: 'Push', title: '把目前分支推到遠端', disabled: !!sy?.detached, run: doPush },
+  ]);
+}
+
+/**
+ * 同步 = 只抓 upstream 那個分支 → 落後就合併進來(分岔時問要合併還是 rebase)→ 領先就推上去。
+ * 還沒有 upstream(新分支)或遠端分支被刪了:直接 Push,會建立 upstream。
+ */
+async function doSync() {
+  const sr = await syncer();
+  if (!sr) return;
+  const done = async () => { await refresh(); S.opSeq = (S.opSeq || 0) + 1; };
+  const info = await busy('同步中…', () => sr.syncInfo());
+  if (!info) return done();
+  if (info.detached) { toast('目前不在任何分支上，不能同步。先切換到一個分支。', 'err'); return done(); }
+  if (!info.upstream || info.gone) return doPush();
+  const t = await busy('同步中…', () => sr.fetchTarget());
+  if (!t?.upstream) return doPush();
+  if (!(await busy(`同步：抓取 ${info.upstream}…`, () => sr.fetch({ branches: [t.upstream] })))) return done();
+  await refresh();
+  let sy = S.sync;
+  const got = sy?.behind || 0;
+  if (got) {
+    let mode = 'ff-only';
+    if (sy.ahead) {
+      const ans = await askOp({
+        title: `同步：${branchLabel()} 和 ${sy.upstream} 分岔了`,
+        body: `你有 ${sy.ahead} 個還沒推送的 commit，遠端有 ${sy.behind} 個新的 commit。會先把遠端的更新合併進來（產生一個 merge commit，有衝突會停下來讓你處理），再推上去。`,
+        check: { label: '改用 rebase（把我的 commit 重新接在遠端後面，歷史一直線）', checked: false }, ok: '合併並同步',
+      });
+      if (!ans) return done();
+      mode = ans.check ? 'rebase' : 'merge';
+    }
+    const r = await busy(`同步：合併 ${sy.upstream} 的 ${got} 個 commit…`, () => sr.pull({ mode }));
+    if (!r) return done();
+    const conflicts = r.paths || r.conflicts || [];
+    if (r.type === 'conflict' || conflicts.length) {
+      S.view = { kind: 'wip' }; S.sel = null;
+      toast(`合併遠端更新時有 ${conflicts.length} 個檔案衝突，先停在這裡，還沒推送。\n在變更區點標 C 的檔案逐處選擇要哪一邊，完成後再按一次「同步」。`, 'err');
+      return done();
+    }
+    await refresh();
+    sy = S.sync;
+  }
+  let pushed = 0;
+  if (sy?.ahead) {
+    const n = sy.ahead;
+    const p = await busy(`同步：推送 ${n} 個 commit…`, () => sr.push());
+    if (!p) return done();
+    pushed = p.ahead || n;
+  }
+  S.filter = null; S.view = got ? null : S.view;
+  await done();
+  const parts = [got && `拿到 ${got} 個新的 commit`, pushed && `推送了 ${pushed} 個 commit`].filter(Boolean);
+  toast(parts.length ? `同步完成：${parts.join('，')}。` : `已經是最新的：${info.upstream} 沒有新的 commit，你也沒有要推送的 commit。`, parts.length ? 'ok' : '');
 }
 
 /** 進行到一半的操作:說明現在要做什麼,並提供中止 / 略過 */
@@ -718,7 +785,8 @@ function renderWipPane() {
   $('files').replaceChildren(clean
     ? h('p', { class: 'files-empty' }, '工作區是乾淨的，沒有需要 commit 的東西。')
     : h('div', {},
-      fileSection('已暫存', staged, '全部取消暫存', () => { const ps = staged.map((x) => x.path); actFiles(ps, () => S.repo.unstage(ps)); }, '還沒有暫存的檔案。按下面檔案右邊的 ＋ 暫存。', 'staged'),
+      // 沒有暫存任何檔案時不顯示「已暫存」區:不用先懂「暫存」,直接按「全部暫存並 Commit」就好
+      staged.length > 0 && fileSection('已暫存', staged, '全部取消暫存', () => { const ps = staged.map((x) => x.path); actFiles(ps, () => S.repo.unstage(ps)); }, '', 'staged'),
       fileSection('變更', changes, '全部暫存', async () => {
         const paths = changes.map((x) => x.path);
         if (await confirmNoMarkers(paths)) actFiles(paths, () => S.repo.stage(paths));
@@ -2087,12 +2155,33 @@ $('dlg-settings').addEventListener('close', async () => {
 
 // ------------------------------------------------------------ 事件
 $('btn-open').onclick = pickFolder;
+
+// 把資料夾拖進視窗就開啟(歡迎頁或已開著專案都可以)
+{
+  let depth = 0;
+  const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  const show = (on) => { $('drop-hint').hidden = !on; };
+  window.addEventListener('dragenter', (e) => { if (!isFiles(e) || S.fs?.cli) return; depth++; show(true); });
+  window.addEventListener('dragleave', (e) => { if (!isFiles(e)) return; if (--depth <= 0) { depth = 0; show(false); } });
+  window.addEventListener('dragover', (e) => { if (isFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', async (e) => {
+    if (!isFiles(e)) return;
+    e.preventDefault(); depth = 0; show(false);
+    const item = [...e.dataTransfer.items].find((x) => x.kind === 'file');
+    if (!item?.getAsFileSystemHandle) { toast('這個瀏覽器不能用拖曳開啟資料夾，請按「開啟專案資料夾」。', 'err'); return; }
+    try {
+      const handle = await item.getAsFileSystemHandle();
+      if (handle?.kind !== 'directory') { toast('請拖一個資料夾進來（不是檔案）。', 'err'); return; }
+      if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') { toast('需要允許「編輯檔案」才能開啟。', 'err'); return; }
+      await openFolder(handle);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
 $('btn-switch-repo').onclick = () => (S.fs?.remote || !$('ssh-target').disabled ? showWelcome() : pickFolder());
 $('ssh-form').onsubmit = (e) => { e.preventDefault(); connectSsh($('ssh-target').value); };
 $('btn-refresh').onclick = refresh;
-$('btn-fetch').onclick = doFetch;
-$('btn-pull').onclick = doPull;
-$('btn-push').onclick = doPush;
+$('btn-sync').onclick = doSync;
+$('btn-sync-more').onclick = () => { const r = $('btn-sync').getBoundingClientRect(); syncMenu({ x: r.left, y: r.bottom + 4 }); };
 $('btn-settings').onclick = openSettings;
 $('btn-new-branch').onclick = () => newBranch();
 $('btn-commit').onclick = doCommit;
@@ -2301,6 +2390,9 @@ hydrateIcons();
   const ssh = await sshAvailable();
   S.serve = await serveAvailable();
   $('ssh-off').hidden = ssh;
+  // 用過 SSH 的人下次直接展開
+  try { if (localStorage.getItem('webgit.sshOpen') === '1') $('ssh-box').open = true; } catch { /* 不能存就算了 */ }
+  $('ssh-box').addEventListener('toggle', () => { try { localStorage.setItem('webgit.sshOpen', $('ssh-box').open ? '1' : '0'); } catch { /* 同上 */ } });
   $('ssh-target').disabled = $('btn-ssh').disabled = !ssh;
   try {
     core = await loadCore(await (await fetch('webgit_core.wasm')).arrayBuffer());

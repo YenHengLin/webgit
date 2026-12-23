@@ -93,7 +93,7 @@ span.n:empty { display: none; }
 .top .repo-btn, .top .branch-pill { flex: 0 1 auto; min-width: 0; }
 .top .repo-btn span, .top .branch-pill span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1100px) { #btn-refresh span, #btn-settings span { display: none; } }
-@media (max-width: 900px) { #sync-group button span, #head-oid { display: none; } }
+@media (max-width: 900px) { .sync-label, #head-oid { display: none; } }
 .busy { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .spinner { width: 13px; height: 13px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -106,7 +106,17 @@ span.n:empty { display: none; }
 .welcome .hint { color: var(--muted); font-size: 13px; margin: 12px 0 28px; }
 #recent-wrap { margin-bottom: 24px; }
 .recent { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.ssh-form { margin: 0 0 28px; }
+.ssh-box { margin: 0 0 28px; border-top: 1px solid var(--line); padding-top: 14px; }
+.ssh-box > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); list-style: none; display: flex; align-items: center; gap: 6px; }
+.ssh-box > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
+.ssh-box[open] > summary::before { transform: rotate(45deg); }
+.ssh-box > summary:hover { color: var(--fg); }
+.ssh-form { margin: 10px 0 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.welcome .tech { opacity: .7; }
+.drop-hint { position: fixed; inset: 12px; z-index: 50; display: flex; align-items: center; justify-content: center; border: 2px dashed var(--accent); border-radius: 16px; background: color-mix(in srgb, var(--bg) 82%, transparent); pointer-events: none; }
+.drop-hint > div { text-align: center; color: var(--accent); font-weight: 600; font-size: 16px; }
+.drop-hint svg { width: 40px; height: 40px; }
 .ssh-form .section-title label { cursor: pointer; }
 .ssh-row { display: flex; gap: 8px; margin-top: 8px; }
 .ssh-row input { flex: 1; min-width: 0; font-size: 13px; }
@@ -489,5 +499,8 @@ button.danger-btn:hover { filter: brightness(1.08); background: var(--del); }
 .sync-badge { font-family: var(--mono); font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
 .sync-badge.ahead, .sync-badge.behind, .sync-badge.diverged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .sync-badge.warn { color: var(--warn, #b45309); }
-.sync-group { display: inline-flex; gap: 2px; margin-left: 4px; }
-.sync-group button { padding: 3px 8px; }
+.sync-group { display: inline-flex; margin-left: 4px; }
+.sync-group .sync-btn { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.sync-group .sync-more { padding: 3px 5px; border-left: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.sync-group .sync-btn.pending { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); }
+.sync-group .sync-btn .sync-badge { padding: 0 6px; }

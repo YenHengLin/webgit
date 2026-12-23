@@ -168,6 +168,7 @@ def main():
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(f"http://localhost:{PORT}/")
             page.wait_for_function("!document.querySelector('#ssh-target').disabled")
+            page.click("#ssh-box summary")  # SSH 預設收起來
             check("一開始不顯示密碼欄", page.is_hidden("#ssh-pw"))
             # 只收金鑰的主機:欄位改問金鑰的密碼,不顯示設定金鑰選項
             page.fill("#ssh-target", keyonly)

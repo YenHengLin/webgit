@@ -46,6 +46,7 @@ def main():
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(f"http://localhost:{PORT}/")
             page.wait_for_function("!document.querySelector('#ssh-target').disabled")
+            page.click("#ssh-box summary")  # SSH 預設收起來
             check("serve.py 啟動時 SSH 表單可用", page.is_hidden("#ssh-off"))
             page.screenshot(path=str(SHOTS / "7-ssh-welcome.png"))
 

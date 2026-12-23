@@ -42,61 +42,106 @@ try {
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(`http://localhost:${PORT}/`);
   await page.waitForFunction("!document.querySelector('#ssh-target').disabled");
+  await page.click('#ssh-box summary'); // SSH 預設收起來
   await page.fill('#ssh-target', `${native ? 'local' : 'wsl'}:${me}`);
   await page.click('#btn-ssh');
   await page.waitForSelector('#repo-info:not([hidden])');
   const badge = async () => (await page.textContent('#sync-badge')).trim();
+  const syncMenu = async (label) => { await page.click('#btn-sync-more'); await page.locator('#menu .menu-item', { hasText: label }).click(); };
   // 每個同步操作做完會把 state.opSeq 加一;refresh 用 busy 結束判斷
   const seq = () => page.evaluate('window.webgit.state.opSeq || 0');
   let last = 0;
   const settle = async () => { await page.waitForFunction(`(window.webgit.state.opSeq || 0) > ${last}`, null, { timeout: 30000 }); last = await seq(); await page.waitForTimeout(100); };
   // Fetch 會先跳出選分支的對話框(upstream 預設勾著),按「抓取勾選的分支」
-  const doFetch = async () => { await page.click('#btn-fetch'); await page.waitForSelector('#dlg-fetch[open]'); await page.click('#fetch-ok'); await settle(); };
+  const doFetch = async () => { await syncMenu('Fetch'); await page.waitForSelector('#dlg-fetch[open]'); await page.click('#fetch-ok'); await settle(); };
   const refreshNow = async () => { await page.click('#btn-refresh'); await page.waitForTimeout(600); };
 
   await page.waitForFunction("document.querySelector('#sync-badge').textContent.trim() !== ''");
   last = await seq();
-  check('SSH 模式顯示 Fetch / Pull / Push', await page.isVisible('#btn-fetch') && await page.isVisible('#btn-pull') && await page.isVisible('#btn-push'));
+  check('SSH 模式顯示「同步」按鈕(Fetch / Pull / Push 收在 ▾)', await page.isVisible('#btn-sync') && await page.isVisible('#btn-sync-more'));
+  await page.click('#btn-sync-more');
+  check('▾ 選單有 Fetch / Pull / Push', /Fetch/.test(await page.innerText('#menu')) && /Pull/.test(await page.innerText('#menu')) && /Push/.test(await page.innerText('#menu')), await page.innerText('#menu'));
+  await page.keyboard.press('Escape');
   check('剛 clone:標記 ↑0 ↓0', (await badge()) === '↑0 ↓0', await badge());
 
   commit(me, 'm1.txt', 'm1', 'mine 1');
   await refreshNow();
   check('本機多一個 commit:↑1 ↓0', (await badge()) === '↑1 ↓0', await badge());
-  await page.click('#btn-push'); await settle();
+  await syncMenu('Push'); await settle();
   check('按 Push:遠端收到、標記回到 ↑0', G(bare, 'rev-parse main') === G(me, 'rev-parse HEAD') && (await badge()) === '↑0 ↓0', await badge());
   check('Push 後出現成功提示', /Push 完成/.test(await page.textContent('#toast')), await page.textContent('#toast'));
 
   G(peer, 'pull -q --no-rebase'); commit(peer, 'p1.txt', 'p1', 'peer 1'); G(peer, 'push -q');
   await doFetch();
   check('按 Fetch:標記 ↓1', (await badge()) === '↑0 ↓1', await badge());
-  await page.click('#btn-pull'); await settle();
+  await syncMenu('Pull'); await settle();
   check('按 Pull:快轉到遠端、標記 ↑0 ↓0', G(me, 'rev-parse HEAD') === G(bare, 'rev-parse main') && (await badge()) === '↑0 ↓0', await badge());
 
   // Push 被拒:同事先推了,我 Fetch 前就 Push
   G(peer, 'pull -q --no-rebase'); commit(peer, 'p2.txt', 'p2', 'peer 2'); G(peer, 'push -q');
   commit(me, 'm2.txt', 'm2', 'mine 2');
   await refreshNow();
-  await page.click('#btn-push'); await settle();
+  await syncMenu('Push'); await settle();
   const t = await page.textContent('#toast');
   check('Push 被拒:顯示中文說明', /被拒絕/.test(t) && /Pull/.test(t), t);
 
   // 分岔 → Pull 跳出選擇對話框(合併)
   await doFetch();
   check('分岔:標記 ↑1 ↓1', (await badge()) === '↑1 ↓1', await badge());
-  await page.click('#btn-pull');
+  await syncMenu('Pull');
   await page.waitForSelector('#dlg-op[open]');
   check('分岔時 Pull 有選擇對話框', /分岔/.test(await page.textContent('#op-title')));
   await page.click('#op-ok'); await settle();
   check('合併後:merge commit、↑2 ↓0', G(me, 'log -1 --format=%P').split(' ').length === 2 && (await badge()) === '↑2 ↓0', await badge());
-  await page.click('#btn-push'); await settle();
+  await syncMenu('Push'); await settle();
   check('再 Push:遠端 = 本機', G(bare, 'rev-parse main') === G(me, 'rev-parse HEAD'));
 
   // 新分支:未推送 → Push 建立 upstream
   G(me, 'checkout -qb topic'); commit(me, 't.txt', 't', 'topic 1');
   await refreshNow();
   check('新分支標記「未推送」', (await badge()) === '未推送', await badge());
-  await page.click('#btn-push'); await settle();
+  await syncMenu('Push'); await settle();
   check('Push 建立 upstream', G(me, 'rev-parse --abbrev-ref topic@{u}') === 'origin/topic' && (await badge()) === '↑0 ↓0', await badge());
+
+  // ---------- 一鍵「同步」:抓取 → 合併 → 推送
+  const toastText = async () => (await page.textContent('#toast')).trim();
+  const sync = async () => { await page.click('#btn-sync'); await settle(); };
+  commit(me, 't2.txt', 't2', 'topic 2');
+  await refreshNow();
+  await sync();
+  check('同步(只有本機新 commit):推上去', G(bare, 'rev-parse topic') === G(me, 'rev-parse HEAD') && (await badge()) === '↑0 ↓0' && /同步完成/.test(await toastText()) && /推送了 1 個 commit/.test(await toastText()), await toastText());
+  sh(`cd '${peer}' && git fetch -q origin && git checkout -q -b topic origin/topic`);
+  commit(peer, 'pt.txt', 'pt', 'peer topic'); G(peer, 'push -q origin topic');
+  await sync();
+  check('同步(遠端有新 commit,不用先 Fetch):拿進來', G(me, 'rev-parse HEAD') === G(bare, 'rev-parse topic') && (await badge()) === '↑0 ↓0' && /拿到 1 個新的 commit/.test(await toastText()), await toastText());
+  commit(peer, 'pt2.txt', 'pt2', 'peer topic 2'); G(peer, 'push -q origin topic');
+  commit(me, 't3.txt', 't3', 'topic 3');
+  await refreshNow();
+  await page.click('#btn-sync');
+  await page.waitForSelector('#dlg-op[open]');
+  check('同步(分岔):先問要合併還是 rebase', /分岔/.test(await page.textContent('#op-title')) && (await page.textContent('#op-ok')).includes('合併並同步'), await page.textContent('#op-title'));
+  await page.click('#op-ok'); await settle();
+  check('同步(分岔):合併後自動推上去', G(me, 'log -1 --format=%P').split(' ').length === 2 && G(bare, 'rev-parse topic') === G(me, 'rev-parse HEAD') && (await badge()) === '↑0 ↓0', [await badge(), await toastText()].join(' / '));
+  check('同步(分岔):提示拿到和推送的數量', /拿到 1 個新的 commit/.test(await toastText()) && /推送了 2 個 commit/.test(await toastText()), await toastText());
+  await sync();
+  check('同步(已經是最新):說明沒有要同步的', /已經是最新的/.test(await toastText()), await toastText());
+  G(me, 'checkout -qb topic2'); commit(me, 'u.txt', 'u', 'topic2 1');
+  await refreshNow();
+  await sync();
+  check('同步(新分支):推上去並建立 upstream', G(me, 'rev-parse --abbrev-ref topic2@{u}') === 'origin/topic2' && (await badge()) === '↑0 ↓0', await badge());
+  // 有衝突:停下來,不推送
+  G(me, 'checkout -q topic');
+  sh(`cd '${peer}' && git pull -q --no-rebase origin topic`);
+  commit(peer, 'c.txt', 'peer', 'peer c'); G(peer, 'push -q origin topic');
+  commit(me, 'c.txt', 'mine', 'mine c');
+  await refreshNow();
+  const remoteBefore = G(bare, 'rev-parse topic');
+  await page.click('#btn-sync');
+  await page.waitForSelector('#dlg-op[open]');
+  await page.click('#op-ok'); await settle();
+  check('同步(有衝突):停下來讓你處理,沒有推送', G(bare, 'rev-parse topic') === remoteBefore && /衝突/.test(await toastText()) && (await page.isVisible('#merge-banner')), await toastText());
+  G(me, 'merge --abort');
+  await refreshNow();
 
   check('頁面沒有 JS 錯誤', errors.length === 0, errors.join('\n'));
   await page.screenshot({ path: path.join(here, 'screenshots', 'sync.png') }).catch(() => {});

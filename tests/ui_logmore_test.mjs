@@ -37,6 +37,7 @@ try {
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(`http://localhost:${PORT}/`);
   await page.waitForFunction("!document.querySelector('#ssh-target').disabled");
+  await page.click('#ssh-box summary'); // SSH 預設收起來
   await page.fill('#ssh-target', `${native ? 'local' : 'wsl'}:${repo}`);
   await page.click('#btn-ssh');
   await page.waitForSelector('#repo-info:not([hidden])');

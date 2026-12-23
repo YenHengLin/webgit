@@ -126,7 +126,7 @@ def main():
 
         # ---------- 左邊:「已暫存」與「變更」兩區
         check("有變更時預設選「未提交的變更」", "sel" in page.get_attribute("#wip-row", "class") and page.is_visible("#commit-form"))
-        check("已暫存區一開始是空的並提示怎麼暫存", area_paths("staged") == [] and "按下面檔案右邊的 ＋ 暫存" in page.inner_text("#files .fsec.staged"))
+        check("還沒暫存任何檔案時不顯示「已暫存」區(直接按「全部暫存並 Commit」就好)", area_paths("staged") == [] and page.locator("#files .fsec.staged").count() == 0)
         check("變更區列出修改檔與新檔案", area_paths("changes") == ["notes.txt", "src/app.js"], area_paths("changes"))
         check("新檔案標 U、修改標 M", file_row("notes.txt").locator(".st").inner_text() == "U" and file_row("src/app.js").locator(".st").inner_text() == "M")
         check("沒暫存時 Commit 按鈕是「全部暫存並 Commit」", page.is_enabled("#btn-commit") and page.inner_text("#commit-label") == "全部暫存並 Commit(2 個檔案)", page.inner_text("#commit-label"))
@@ -403,7 +403,7 @@ def main():
         check("兩個衝突檔標 C、排在變更區最上面", area_paths("changes")[:2] == ["README.md", "conf.txt"]
               and all(page.locator(f"#files li[data-area='changes'][data-path='{p}'] .st").inner_text() == "C" for p in ["README.md", "conf.txt"]), area_paths("changes"))
         check("衝突檔不會被誤列在已暫存區", "README.md" not in area_paths("staged") and "conf.txt" not in area_paths("staged"), area_paths("staged"))
-        check("空的「已暫存」標題不會多出一個 0", page.inner_text("#files .fsec.staged .fsec-head").strip() == "已暫存", repr(page.inner_text("#files .fsec.staged .fsec-head")))
+        check("沒有已暫存的檔案時不顯示「已暫存」區(也就不會有「已暫存 0」)", page.locator("#files .fsec.staged").count() == 0)
         msg_box_h = page.evaluate("document.getElementById('commit-msg').getBoundingClientRect().height")
         check("帶入的合併訊息完整顯示(訊息框有長高)", msg_box_h > 45, msg_box_h)
 
