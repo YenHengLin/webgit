@@ -11,6 +11,7 @@ import { nodeFs } from './nodefs.mjs';
 import { parseConflicts, applyChoices, conflictCount, hasMarkers } from '../web/conflict.js';
 import { searchFixture, searchQueries, expectedSearch, searchAll } from './search_fixture.mjs';
 import { partialStatusCases } from './status_partial.mjs';
+import { watchStatusCases } from './status_watch.mjs';
 import { parseAttributes, attrsFor } from '../web/attributes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -927,6 +928,17 @@ async function packCases() {
 await packCases();
 await statRefreshCases();
 await partialCases();
+{
+  console.log('\n== 重新整理時只重新檢查變動過的路徑');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webgit-watch-'));
+  git(dir, 'init', '-q', '-b', 'main'); git(dir, 'config', 'core.autocrlf', 'false');
+  await watchStatusCases(dir, core, {
+    write: (p, t) => write(dir, p, t),
+    remove: (p) => fs.rm(path.join(dir, p), { recursive: true }),
+    git: (...a) => git(dir, ...a),
+  }, check);
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
 await scenario(false);
 await scenario(true);
 await edgeCases();

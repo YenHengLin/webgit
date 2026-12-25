@@ -336,7 +336,7 @@ try {
   await page.locator(`#files li[data-path="${lastPath}"]`).click(); await idle();
   check('最後一個檔案點得到、右邊顯示它的 diff', (await page.innerText('#diff-file')).includes(lastPath.split('/').pop()), [lastPath, await page.innerText('#diff-file')].join(' / '));
   await page.evaluate(() => window.webgit.refresh()); await idle();
-  check('重新整理後保留已經展開的數量', (await listed(changesUl)) === N);
+  check('重新整理後保留已經展開的數量', (await listed(changesUl)) === N, JSON.stringify([await listed(changesUl), await page.innerText('#files .fsec.changes .fsec-head .n'), await page.evaluate(() => [window.webgit.state.view, window.webgit.state.fileShow])]));
   // stash 起來:stash 的檔案清單一樣可以展開
   await page.evaluate(() => window.webgit.state.repo.stashPush('很多檔案', { includeUntracked: true }));
   await page.evaluate(() => window.webgit.refresh()); await idle();
@@ -373,6 +373,33 @@ try {
   await fire('drop', 'dir');
   await page.waitForFunction(() => document.getElementById('repo-name').textContent === 'ux'); await idle();
   check('放開資料夾:開啟這個專案', (await page.textContent('#repo-name')) === 'ux' && (await page.isHidden('#drop-hint')));
+
+  // ---------- 13. 別的程式改了檔案:畫面自己更新,而且只重新檢查變動的檔案(FileSystemObserver)
+  console.log('== 監看檔案變動');
+  const walks = () => page.evaluate(async () => ({ ...(await import('./git.js')).stats }));
+  await page.click('#wip-row'); await idle();
+  const w0 = await walks();
+  // 用另一個 handle 寫檔(像編輯器存檔):不經過 WebGit,只能靠變動通知知道
+  const extWrite = (p, t) => page.evaluate(async ([p, t]) => {
+    let d = await (await navigator.storage.getDirectory()).getDirectoryHandle('ux');
+    const parts = p.split('/');
+    for (const seg of parts.slice(0, -1)) d = await d.getDirectoryHandle(seg, { create: true });
+    const w = await (await d.getFileHandle(parts.at(-1), { create: true })).createWritable();
+    await w.write(t); await w.close();
+  }, [p, t]);
+  await extWrite('src/m7/f7.js', 'export const v7 = "edited outside";\n');
+  await extWrite('outside/new.txt', 'hi\n');
+  const seen = await page.waitForFunction(() => ['src/m7/f7.js', 'outside/new.txt'].every((p) => document.querySelector(`#files li[data-path="${p}"]`)), null, { timeout: 5000 }).then(() => true, () => false);
+  await idle();
+  const w1 = await walks();
+  check('在別的程式改檔、建檔:不用按任何東西,變更清單自己出現', seen);
+  check('自己更新時只重新檢查變動的檔案(沒有整個重掃)', w1.fullWalks === w0.fullWalks && w1.partialWalks > w0.partialWalks, JSON.stringify([w0, w1]));
+  await page.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('ux'); await d.removeEntry('outside', { recursive: true }); });
+  const gone = await page.waitForFunction(() => !document.querySelector('#files li[data-path="outside/new.txt"]'), null, { timeout: 5000 }).then(() => true, () => false);
+  check('在別的程式刪掉資料夾:清單自己拿掉', gone);
+  await page.click('#btn-refresh'); await idle();
+  const w2 = await walks();
+  check('按「重新整理」:整個重新掃描(萬一漏了通知)', w2.fullWalks === w1.fullWalks + 1, JSON.stringify([w1, w2]));
 
   check('沒有頁面錯誤、沒有瀏覽器內建的對話框', errors.length === 0, errors.join('\n'));
 } finally {

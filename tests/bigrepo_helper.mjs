@@ -29,6 +29,7 @@ export function serveFolder(root) {
       const s = fs.statSync(abs);
       if (kind === 'st') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(s.isFile() ? { size: s.size, mtimeMs: s.mtimeMs } : null)); return; }
       if (!s.isFile()) throw new Error('dir');
+      if (s.size === 0) { res.writeHead(200, { 'content-length': 0 }); res.end(); return; } // 空檔案:createReadStream 的 end 會是 -1
       const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range || '');
       const start = m ? +m[1] : 0, end = m ? Math.min(+m[2], s.size - 1) : s.size - 1;
       stats.reads++; stats.bytes += end - start + 1;

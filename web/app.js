@@ -128,6 +128,7 @@ function applyTheme() {
 async function openWithFs(fs, name, recent = null) {
   return busy('讀取專案…', async () => {
     S.repo?.close();
+    S.fs?.unwatch?.();
     S.repo = null;
     if (!fs.cli) core = await loadCore(core.module); // 換新的 WASM instance:上一個專案用掉的記憶體才會真的還回去
     cancelSearch();
@@ -136,7 +137,7 @@ async function openWithFs(fs, name, recent = null) {
     // SSH 遠端:由遠端的 git 指令計算;本機資料夾:WASM 引擎直接讀 .git
     const repo = fs.cli ? await CliRepo.open(fs) : await Repo.open(fs, core, { autocrlf: st.autocrlf, extraIgnore: st.ignore });
     if (st.name || st.email) repo.author = { name: st.name || repo.identity().name, email: st.email || repo.identity().email };
-    Object.assign(S, { repo, fs, name, recentId: recent?.id || null, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined });
+    Object.assign(S, { repo, fs, name, recentId: recent?.id || null, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined, status: null, stashes: [], logKey: null });
     $('welcome').hidden = true;
     $('app').hidden = false;
     $('repo-info').hidden = false;
@@ -150,8 +151,21 @@ async function openWithFs(fs, name, recent = null) {
     if (recent?.handle) rememberHandle(recent.handle, { hint: repoHint(repo) }).catch(() => {}); // 下次在「最近開過」分辨同名資料夾
     S.bridge = !fs.cli && !!S.serve; // 本機資料夾 + 有 serve.py:Fetch / Pull / Push 經 serve.py 的本機 git
     if (S.bridge) await reconnectSyncer();
+    // 監看資料夾:重新整理只重新檢查變動過的檔案;在編輯器存檔、在命令列 commit,畫面自己跟著更新
+    await fs.watch?.(() => autoRefresh());
     await refresh();
   });
+}
+
+/** 別的程式改了檔案:等一下(連續存檔只算一次)再重新整理;正在操作、開著對話框或選單時先不動 */
+let autoTimer = 0;
+function autoRefresh() {
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => {
+    if (!S.repo || document.hidden) return; // 看不到畫面:切回來時 focus 會重新整理
+    if (!$('busy').hidden || document.querySelector('dialog[open]') || !$('menu').hidden) { autoRefresh(); return; }
+    refresh();
+  }, 400);
 }
 
 /** 專案的辨識文字:origin 的 owner/repo(git@host:owner/repo.git、https://host/owner/repo 都可) */
@@ -377,11 +391,8 @@ async function refresh() {
     S.head = await repo.head();
     if (S.bridge) await repo.loadConfig(); // 命令列剛加了 remote:同步按鈕要跟著出現
     S.refs = await repo.listRefs();
-    S.status = await repo.status();
     S.op = await repo.opState();
     S.merge = S.op?.kind === 'merge' ? S.op : null;
-    S.sync = (repo.syncInfo ? repo : S.syncRepo) ? await (repo.syncInfo ? repo : S.syncRepo).syncInfo().catch(() => null) : null; // SSH 遠端(CliRepo),或本機資料夾已設定好同步路徑
-    S.stashes = await repo.stashList();
     if (Array.isArray(S.filter)) { // 勾選的分支被刪了:拿掉它,全部都不在了就回到目前分支
       const kept = S.filter.filter((n) => S.refs.some((r) => r.name === n));
       S.filter = kept.length ? kept : null;
@@ -390,6 +401,17 @@ async function refresh() {
     const headKey = S.head.ref || S.head.oid;
     if (S.lastHead !== undefined && S.lastHead !== headKey && S.filter !== 'all') { S.filter = null; S.view = null; }
     S.lastHead = headKey;
+    // 剛開專案:先畫分支和歷史,再掃描工作目錄(大專案第一次掃描要好幾秒,不用乾等)
+    if (!S.status) {
+      renderHeader();
+      renderRefs();
+      await renderLog({ reuse: true });
+      $('wip-base').textContent = '掃描檔案…';
+      $('busy-text').textContent = '掃描檔案…';
+    }
+    S.status = await repo.status();
+    S.sync = (repo.syncInfo ? repo : S.syncRepo) ? await (repo.syncInfo ? repo : S.syncRepo).syncInfo().catch(() => null) : null; // SSH 遠端(CliRepo),或本機資料夾已設定好同步路徑
+    S.stashes = await repo.stashList();
     // 第一次打開:有變更就看「未提交的變更」,否則看目前所在的 commit
     if (!S.view) {
       S.view = (wipCount() || S.op || !S.head.oid) ? { kind: 'wip' } : { kind: 'commit', oid: S.head.oid };
@@ -397,7 +419,7 @@ async function refresh() {
     }
     renderHeader();
     renderRefs();
-    await renderLog();
+    await renderLog({ reuse: true });
     await renderSelection();
   });
 }
@@ -518,7 +540,7 @@ function renderOpBanner() {
   const op = S.op, b = $('merge-banner');
   b.hidden = !op;
   if (!op) return;
-  const n = S.status.conflicts.length;
+  const n = S.status?.conflicts.length ?? 0;
   const left = n ? `還有 ${n} 個衝突：在變更區點標 C 的檔案，右邊可以逐處選擇要哪一邊。` : '衝突都解決了。';
   const subject = (op.message || '').split('\n')[0];
   const btn = (label, fn, title) => h('button', { class: 'small-btn', title, onclick: fn }, label);
@@ -1388,13 +1410,22 @@ function renderWipRow() {
   $('wip-base').textContent = n ? '' : '沒有修改';
 }
 
-async function renderLog() {
+/** reuse:分支、tag、目前位置、篩選都沒變時不重畫歷史(重新整理多半只是工作檔變了;大專案重畫一次要上百毫秒) */
+async function renderLog({ reuse = false } = {}) {
   if (S.search) { renderSearch(true); return; }
   $('search-status').hidden = true;
+  const { starts, showWip, label } = logRange();
+  const key = JSON.stringify([starts, S.logLimit, $('log-filter').value.trim(), S.head.oid, S.head.ref, S.refs.map((r) => r.name + r.oid).join()]);
+  if (reuse && key === S.logKey && $('log').firstChild) {
+    $('wip-row').hidden = !showWip;
+    renderWipRow();
+    placeDetail();
+    return;
+  }
+  S.logKey = null;
   S.logMore = false;
   await busy('讀取歷史…', async () => {
     const repo = S.repo;
-    const { starts, showWip, label } = logRange();
     $('wip-row').hidden = !showWip;
     renderWipRow();
     $('log-filter').placeholder = `搜尋 ${label || ''} 的 commit(Enter 搜尋整個歷史)`;
@@ -1435,6 +1466,7 @@ async function renderLog() {
       btn.addEventListener('click', loadMoreLog);
       $('log').append(h('div', { class: 'log-more' }, btn));
     }
+    S.logKey = key;
   });
   nearBottom();
 }
@@ -1543,6 +1575,7 @@ function searchStatus() {
 /** 畫搜尋結果;結果只會往後增加,所以只補上新的列(full = 整個重畫,例如重新整理後標籤變了) */
 function renderSearch(full = false) {
   const s = S.search;
+  S.logKey = null; // 歷史被搜尋結果蓋掉了:之後要重畫
   $('wip-row').hidden = true;
   searchStatus();
   const list = [...s.results, ...s.partial];
@@ -2179,7 +2212,7 @@ $('btn-open').onclick = pickFolder;
 }
 $('btn-switch-repo').onclick = () => (S.fs?.remote || !$('ssh-target').disabled ? showWelcome() : pickFolder());
 $('ssh-form').onsubmit = (e) => { e.preventDefault(); connectSsh($('ssh-target').value); };
-$('btn-refresh').onclick = refresh;
+$('btn-refresh').onclick = () => { S.repo?.forgetWorktree?.(); refresh(); }; // 按的時候整個重掃(萬一漏了變動通知)
 $('btn-sync').onclick = doSync;
 $('btn-sync-more').onclick = () => { const r = $('btn-sync').getBoundingClientRect(); syncMenu({ x: r.left, y: r.bottom + 4 }); };
 $('btn-settings').onclick = openSettings;

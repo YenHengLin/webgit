@@ -19,6 +19,16 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const ZERO = '0'.repeat(40);
 const GITLINK = 0o160000;
+const WALK_PARALLEL = 16; // 掃描工作目錄時同時讀幾個資料夾
+/** 掃描次數(測試用:確認重新整理時真的只看變動的檔案) */
+export const stats = { fullWalks: 0, partialWalks: 0 };
+const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+/** 這些路徑的所有上層資料夾 */
+function dirsOf(paths) {
+  const out = new Set();
+  for (const p of paths) for (let i = p.indexOf('/'); i >= 0; i = p.indexOf('/', i + 1)) out.add(p.slice(0, i));
+  return out;
+}
 
 export class GitError extends Error {}
 
@@ -499,31 +509,121 @@ export class Repo {
     return { rules, add };
   }
 
-  /** 走訪工作目錄,回傳 Map(path -> {size, mtimeMs}) 的非忽略檔案 */
+  /**
+   * 走訪工作目錄,回傳 Map(path -> {size, mtimeMs}) 的非忽略檔案。
+   *
+   * 大專案的關鍵:瀏覽器要一個檔案一個檔案 getFile() 才拿得到時間,git/git(4,900 個檔)掃一次就要一秒多,
+   * 而每次切回視窗都要重新整理。fs 介面卡能告訴我們「上次之後哪些路徑變了」(fs.changes(),
+   * 瀏覽器用 FileSystemObserver)時,只重新檢查那些路徑,其餘沿用上次的結果。
+   * 不確定的情況(介面卡說全部重掃、.gitignore 變了、submodule 變了、變動太多)一律整個重掃。
+   */
   async walkWorktree(tracked, gitlinks = new Set(), cap = 20000) {
+    const ch = this.fs.changes?.() ?? null; // null:介面卡不會追蹤變動 → 每次都整個掃
+    const c = this._work;
+    this._work = null; // 掃到一半出錯時不能留下舊的結果
+    if (ch && !ch.all && c && c.cap === cap && sameSet(c.gitlinks, gitlinks)
+        && !ch.paths.some((x) => x === '.gitignore' || x.endsWith('/.gitignore'))) {
+      const files = await this._walkChanged(c, ch.paths, tracked);
+      if (files) return new Map(files);
+    }
     const { rules, add } = await this.loadIgnoreRules();
-    const files = new Map();
-    const walk = async (dir) => {
+    const files = new Map(), ignDirs = new Set();
+    await this._walker(files, rules, add, ignDirs, tracked, gitlinks, cap)('');
+    if (ch && files.size < cap) this._work = { files, rules, add, ignDirs, tracked: new Set(tracked), gitlinks, cap };
+    stats.fullWalks++;
+    return new Map(files);
+  }
+
+  /** 下次 status() 整個重新掃描工作目錄(使用者按「重新整理」時:萬一漏了變動通知,按一下就會對) */
+  forgetWorktree() { this._work = null; }
+
+  /** 只重新檢查變動過的路徑(與 tracked 有增減的檔案),更新上次的結果;變動太多回傳 null(改成整個重掃) */
+  async _walkChanged(c, paths, tracked) {
+    const dirty = new Set(paths);
+    // 暫存新檔、取消暫存、在命令列 git rm…:要不要套用 .gitignore 會跟著變
+    for (const x of tracked) if (!c.tracked.has(x)) dirty.add(x);
+    for (const x of c.tracked) if (!tracked.has(x)) dirty.add(x);
+    if (dirty.size > 5000) return null;
+    const { files, rules, add, ignDirs, gitlinks, cap } = c;
+    // 刪掉 / 搬走的資料夾裡有 .gitignore:它的規則已經不算數了,整個重掃(.gitignore 本身改了的話,通知裡會有它的路徑,上面就整個重掃了)
+    for (const d of ignDirs) {
+      if (![...dirty].some((x) => d === x || d.startsWith(x + '/'))) continue;
+      if (!(await this.fs.stat(d ? d + '/.gitignore' : '.gitignore'))) return null;
+    }
+    // 拿掉變動路徑(與底下)的舊紀錄;巢狀 repo 的紀錄是 "dir/"
+    const hit = (k) => {
+      for (let q = k.endsWith('/') ? k.slice(0, -1) : k; ; q = q.slice(0, q.lastIndexOf('/'))) {
+        if (dirty.has(q)) return true;
+        if (q.lastIndexOf('/') < 0) return false;
+      }
+    };
+    for (const k of [...files.keys()]) if (hit(k)) files.delete(k);
+    const walk = this._walker(files, rules, add, ignDirs, tracked, gitlinks, cap);
+    const trackedDirs = dirsOf(tracked);
+    // 上層是 .git、submodule、巢狀 repo、被忽略的資料夾:整個掃描時根本不會走進去,這裡也跳過
+    const skipped = (x) => {
+      const parts = x.split('/');
+      if (parts.includes('.git') || parts.some((_, i) => gitlinks.has(parts.slice(0, i + 1).join('/')))) return true;
+      for (let i = 1; i < parts.length; i++) {
+        const d = parts.slice(0, i).join('/');
+        if (files.has(d + '/') || (!trackedDirs.has(d) && isIgnored(rules, d, true))) return true;
+      }
+      return false;
+    };
+    // 上層也在清單裡的路徑不用另外看(掃上層時會走到)
+    const tops = [...dirty].filter((x) => x && !x.split('/').slice(0, -1).some((_, i, a) => dirty.has(a.slice(0, i + 1).join('/'))));
+    await Promise.all(tops.map(async (x) => {
+      if (skipped(x)) return;
+      if (x.endsWith('.crswap') && !tracked.has(x)) return; // Chrome 寫檔用的暫存檔(見 fsa.js list)
+      const st = await this.fs.stat(x);
+      if (st) { if (tracked.has(x) || !isIgnored(rules, x, false)) files.set(x, st); return; }
+      // 不是檔案:新的(或搬來的)資料夾就往下掃,已經不存在就什麼都不用做(list 回傳空的)
+      if (trackedDirs.has(x) || !isIgnored(rules, x, true)) await walk(x, !trackedDirs.has(x));
+    }));
+    if (files.size >= cap) return null;
+    c.tracked = new Set(tracked);
+    this._work = c;
+    stats.partialWalks++;
+    return files;
+  }
+
+  /**
+   * 回傳 walk(dir, untrackedDir):把 dir 底下的非忽略檔案放進 files;讀過 .gitignore 的資料夾記在 ignDirs。
+   * 同時讀好幾個資料夾(瀏覽器的檔案 API 每次呼叫都要來回等一下);.gitignore 只在資料夾清單裡有它時才讀。
+   * untrackedDir:沒有追蹤檔案的資料夾,裡面有 .git 的話是巢狀 repo(例如切到沒有該 submodule 的分支後留下的目錄),git 只列出 "dir/"
+   */
+  _walker(files, rules, add, ignDirs, tracked, gitlinks, cap) {
+    const trackedDirs = dirsOf(tracked); // 有追蹤檔案的資料夾(含上層):先算好,不用每個資料夾都掃一遍 index
+    let active = 0;
+    const waiting = [];
+    const listDir = async (dir) => {
+      if (active >= WALK_PARALLEL) await new Promise((r) => waiting.push(r));
+      active++;
+      try { return await this.fs.list(dir, { stat: true }); } finally { active--; waiting.shift()?.(); }
+    };
+    const walk = async (dir, untrackedDir = false) => {
       const prefix = dir ? dir + '/' : '';
-      await add(prefix + '.gitignore', dir);
-      for (const e of await this.fs.list(dir, { stat: true })) {
-        if (files.size >= cap) return;
+      const list = await listDir(dir);
+      if (untrackedDir && list.some((x) => x.name === '.git')) { files.set(prefix, null); return; }
+      // 讀過的不再讀:規則重複加在後面,會蓋過子資料夾的規則(後面的優先)
+      if (!ignDirs.has(dir) && list.some((x) => x.name === '.gitignore' && x.kind === 'file')) { ignDirs.add(dir); await add(prefix + '.gitignore', dir); }
+      const subs = [];
+      for (const e of list) {
+        if (files.size >= cap) break;
         const p = prefix + e.name;
         if (e.kind === 'dir') {
           if (e.name === '.git' || gitlinks.has(p)) continue; // submodule 目錄不屬於本 repo
-          const hasTracked = hasTrackedUnder(tracked, p);
+          const hasTracked = trackedDirs.has(p);
           if (!hasTracked && isIgnored(rules, p, true)) continue;
-          // 未追蹤的巢狀 repo(例如切到沒有該 submodule 的分支後留下的目錄):git 只列出 "dir/"
-          if (!hasTracked && (await this.fs.list(p)).some((x) => x.name === '.git')) { files.set(p + '/', null); continue; }
-          await walk(p);
+          subs.push(walk(p, !hasTracked));
         } else {
           if (!tracked.has(p) && isIgnored(rules, p, false)) continue;
-          files.set(p, e.stat || null); // 遠端介面卡 list 時順便帶回 stat,省掉逐檔查詢
+          files.set(p, e.stat || null); // 介面卡 list 時順便帶回 stat,省掉逐檔查詢
         }
       }
+      await Promise.all(subs);
     };
-    await walk('');
-    return files;
+    return walk;
   }
 
   /**
@@ -1475,12 +1575,6 @@ function modeStr(mode) {
 }
 
 function byPath(a, b) { return a.path < b.path ? -1 : a.path > b.path ? 1 : 0; }
-
-function hasTrackedUnder(tracked, dir) {
-  const pre = dir + '/';
-  for (const p of tracked) if (p.startsWith(pre)) return true;
-  return false;
-}
 
 /** 把 statusPaths(paths) 的結果併回完整的 status:這些檔案的舊紀錄換成新的 */
 export function mergeStatus(full, part, paths) {

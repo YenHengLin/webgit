@@ -4,6 +4,17 @@
 export function fsaFs(root) {
   const dirCache = new Map([['', root]]);
 
+  // ---- 追蹤哪些路徑變了(FileSystemObserver,Chrome 133+):重新整理時只重新檢查這些路徑,不用整個工作目錄重掃
+  // changed = null:沒在追蹤(瀏覽器不支援 / 監看出錯)→ git.js 每次整個掃
+  let changed = null, observer = null;
+  const selfWrites = new Map(); // 自己剛寫的路徑 → 時間:通知回來時不用再叫 App 重新整理
+  const mark = (path) => {
+    if (!changed || changed.all) return;
+    if (path === '.git' || path.startsWith('.git/')) { if (path === '.git/info/exclude') changed.all = true; return; } // .git 由 git.js 自己讀
+    changed.paths.add(path);
+    if (changed.paths.size > 20000) changed.all = true;
+  };
+
   async function dir(path, create = false) {
     if (dirCache.has(path)) return dirCache.get(path);
     const i = path.lastIndexOf('/');
@@ -16,6 +27,11 @@ export function fsaFs(root) {
     } catch {
       return null;
     }
+  }
+
+  /** 資料夾被刪掉 / 搬走後,快取的 handle 不能再用(之後同名資料夾重建時會讀到舊的) */
+  function forgetDir(path) {
+    for (const k of [...dirCache.keys()]) if (k === path || k.startsWith(path + '/')) dirCache.delete(k);
   }
 
   function split(path) {
@@ -40,6 +56,7 @@ export function fsaFs(root) {
       return f ? new Uint8Array(await f.arrayBuffer()) : null;
     },
     async write(path, data) {
+      mark(path); selfWrites.set(path, Date.now());
       const [d, name] = split(path);
       const h = await dir(d, true);
       const fh = await h.getFileHandle(name, { create: true });
@@ -49,18 +66,28 @@ export function fsaFs(root) {
     },
     /** 刪檔案;資料夾連內容一起刪(例如 .git/rebase-merge) */
     async remove(path) {
+      mark(path); selfWrites.set(path, Date.now());
       const [d, name] = split(path);
       const h = await dir(d);
       if (h) await h.removeEntry(name, { recursive: true });
-      // 刪掉的資料夾不能再用舊的 handle,否則之後重建同名資料夾時會寫到已刪除的位置
-      for (const k of [...dirCache.keys()]) if (k === path || k.startsWith(path + '/')) dirCache.delete(k);
+      forgetDir(path); // 刪掉的資料夾不能再用舊的 handle,否則之後重建同名資料夾時會寫到已刪除的位置
     },
     /** opts.stat:檔案順便帶回 {size, mtimeMs}(同一層的檔案一起取,比掃描時一個一個 stat 快很多) */
     async list(path, opts = {}) {
-      const h = await dir(path);
-      if (!h) return [];
-      const out = [];
-      for await (const [name, e] of h.entries()) out.push({ name, kind: e.kind === 'directory' ? 'dir' : 'file', handle: e });
+      const entries = async () => {
+        const h = await dir(path);
+        if (!h) return [];
+        const out = [];
+        for await (const [name, e] of h.entries()) {
+          // Chrome 寫檔時先寫到「檔名.crswap」再改名:正在寫的那一刻掃描會看到它,而 FileSystemObserver 不會通知它消失
+          if (e.kind === 'file' && name.endsWith('.crswap')) continue;
+          out.push({ name, kind: e.kind === 'directory' ? 'dir' : 'file', handle: e });
+        }
+        return out;
+      };
+      let out;
+      // 別的程式刪掉 / 搬走了這個資料夾:快取的 handle 失效,重新找一次;還是找不到就當成空的
+      try { out = await entries(); } catch { forgetDir(path); try { out = await entries(); } catch { out = []; } }
       if (opts.stat) {
         await Promise.all(out.map(async (x) => {
           if (x.kind !== 'file') return;
@@ -78,6 +105,47 @@ export function fsaFs(root) {
     async stat(path) {
       const f = await file(path);
       return f ? { size: f.size, mtimeMs: f.lastModified } : null;
+    },
+    /**
+     * 開始監看資料夾。onChange({ work, git }):別的程式(編輯器、命令列的 git)改了工作檔 / .git 時呼叫。
+     * 回傳 true = 之後 changes() 會回報變動的路徑
+     */
+    async watch(onChange) {
+      if (typeof FileSystemObserver !== 'function' || observer) return !!observer;
+      try {
+        observer = new FileSystemObserver((records) => {
+          let work = false, git = false;
+          const now = Date.now();
+          for (const r of records) {
+            if (r.type === 'errored') { changed = null; observer?.disconnect(); observer = null; work = true; continue; } // 監看停了:之後每次整個掃
+            if (r.type === 'unknown' || !r.relativePathComponents?.length) { if (changed) changed.all = true; work = true; continue; } // 漏了通知
+            for (const comps of [r.relativePathComponents, r.relativePathMovedFrom]) {
+              if (!comps?.length) continue;
+              const path = comps.join('/');
+              mark(path);
+              if (r.type !== 'modified') forgetDir(path); // 刪掉、搬走、重建的資料夾:舊的 handle 不能用了
+              if (now - (selfWrites.get(path) || 0) < 3000) continue; // 自己剛寫的
+              if (comps[0] === '.git') { if (/^\.git\/(HEAD|index|refs\/|packed-refs|MERGE_HEAD|rebase-)/.test(path)) git = true; } else work = true;
+            }
+          }
+          if (selfWrites.size > 1000) for (const [k, t] of selfWrites) if (now - t > 3000) selfWrites.delete(k);
+          if (work || git) onChange?.({ work, git });
+        });
+        await observer.observe(root, { recursive: true });
+        changed = { all: true, paths: new Set() }; // 第一次一定整個掃
+        return true;
+      } catch {
+        observer = null; changed = null;
+        return false;
+      }
+    },
+    unwatch() { observer?.disconnect(); observer = null; changed = null; },
+    /** 上次呼叫之後變動的路徑:{ all, paths };沒在追蹤時回傳 null */
+    changes() {
+      if (!changed) return null;
+      const c = { all: changed.all, paths: [...changed.paths] };
+      changed = { all: false, paths: new Set() };
+      return c;
     },
   };
 }
