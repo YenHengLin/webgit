@@ -37,6 +37,19 @@
 
   <section id="welcome" class="welcome">
     <div class="welcome-inner">
+      <!-- 開場只有這一個動畫:畫出一段分支、合併的線圖(prefers-reduced-motion 時直接顯示畫好的樣子) -->
+      <svg class="hero-graph" viewBox="0 0 400 104" aria-hidden="true">
+        <path class="hg-line l0" pathLength="1" d="M14 64 H386" style="--d:0s"/>
+        <path class="hg-line l1" pathLength="1" d="M92 64 C118 64 118 26 144 26 H226 C252 26 252 64 278 64" style="--d:.25s"/>
+        <path class="hg-line l2" pathLength="1" d="M200 64 C222 64 222 92 244 92 H340" style="--d:.5s"/>
+        <circle class="hg-dot l0" cx="14" cy="64" r="5" style="--d:.05s"/><circle class="hg-dot l0" cx="54" cy="64" r="5" style="--d:.15s"/>
+        <circle class="hg-dot l0" cx="92" cy="64" r="5" style="--d:.25s"/><circle class="hg-dot l1" cx="144" cy="26" r="5" style="--d:.45s"/>
+        <circle class="hg-dot l1" cx="186" cy="26" r="5" style="--d:.55s"/><circle class="hg-dot l0" cx="200" cy="64" r="5" style="--d:.5s"/>
+        <circle class="hg-dot l1" cx="226" cy="26" r="5" style="--d:.65s"/><circle class="hg-dot l2" cx="244" cy="92" r="5" style="--d:.75s"/>
+        <circle class="hg-dot l0" cx="278" cy="64" r="5" style="--d:.85s"/><circle class="hg-dot l2" cx="296" cy="92" r="5" style="--d:.9s"/>
+        <circle class="hg-dot l2" cx="340" cy="92" r="5" style="--d:1s"/><circle class="hg-dot l0" cx="328" cy="64" r="5" style="--d:.95s"/>
+        <circle class="hg-head l0" cx="386" cy="64" r="7" style="--d:1.1s"/>
+      </svg>
       <h1>開一個專案資料夾，就能看到它的分支和歷史</h1>
       <p class="lead">不用安裝任何 App，檔案留在你的電腦裡。</p>
       <div id="recent-wrap" hidden>

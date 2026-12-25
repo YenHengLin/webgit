@@ -430,8 +430,8 @@ const curRef = () => (S.head.detached ? null : `refs/heads/${S.head.branch}`);
 function renderHeader() {
   const hd = S.head;
   $('cur-branch').textContent = hd.detached ? `(detached) ${hd.oid.slice(0, 7)}` : hd.branch;
-  $('cur-branch').parentElement.title = `目前所在的分支:${$('cur-branch').textContent}`; // 太長被截斷時,滑鼠移上去看全名
-  $('head-oid').textContent = hd.oid ? hd.oid.slice(0, 7) : '尚無 commit';
+  $('cur-branch').parentElement.title = `目前所在的分支:${$('cur-branch').textContent}${hd.oid ? `(${hd.oid.slice(0, 7)})` : ''}`; // 太長被截斷時,滑鼠移上去看全名
+  $('head-oid').textContent = hd.oid ? '' : '尚無 commit'; // commit 的 hash 歷史第一列就有,頂端只在還沒有 commit 時提示
   // 換了一個進行中的操作(或操作結束):commit 訊息換成它的預設訊息 / 清空
   const op = S.op;
   const key = op ? `${op.kind}:${op.heads?.join() || op.oid || op.stopped || op.step}` : '';
@@ -1388,8 +1388,8 @@ function labelEls(list) {
   return els;
 }
 
-/** 歷史的一列;lead 是左邊的線圖(或篩選時的空白) */
-function commitRow(c, labels, lead) {
+/** 歷史的一列;lead 是左邊的線圖(或篩選時的空白);lane 是它在線圖的第幾條線:分支標籤、選取的邊條用那條線的顏色 */
+function commitRow(c, labels, lead, lane) {
   const isSel = S.view?.kind === 'commit' && S.view.oid === c.oid;
   const row = h('div', { class: ['row', c.oid === S.head.oid && 'head-row', isSel && 'sel'].filter(Boolean).join(' '), role: 'listitem', 'data-oid': c.oid },
     lead,
@@ -1397,6 +1397,7 @@ function commitRow(c, labels, lead) {
     h('span', { class: 'meta author' }, c.author.name),
     h('span', { class: 'meta mono' }, c.oid.slice(0, 7)),
     h('span', { class: 'meta', title: new Date(c.committer.time * 1000).toLocaleString() }, relTime(c.committer.time)));
+  if (lane !== undefined) row.style.setProperty('--lc', laneColor(lane));
   row.title = `${c.message.split('\n')[0]}\n點一下：展開說明；右鍵：cherry-pick、revert 等操作`;
   row.addEventListener('contextmenu', (e) => { e.preventDefault(); commitMenu(c, { x: e.clientX, y: e.clientY }); });
   return clickable(row, () => selectCommit(c.oid));
@@ -1446,7 +1447,7 @@ async function renderLog({ reuse = false } = {}) {
     commits.forEach((c, i) => {
       if (match && !match(c)) return;
       shown++;
-      frag.append(commitRow(c, labels, q ? h('span', { style: `width:${width}px;flex:none` }) : graphSvg(rows[i], width, c.oid === S.head.oid)));
+      frag.append(commitRow(c, labels, q ? h('span', { style: `width:${width}px;flex:none` }) : graphSvg(rows[i], width, c.oid === S.head.oid), q ? undefined : rows[i].col));
     });
     $('log').replaceChildren(frag);
     placeDetail();
@@ -1641,6 +1642,7 @@ function placeDetailRow() {
         h('dt', {}, 'Hash'), h('dd', { class: 'mono' }, c.oid),
         c.parents.length > 0 && [h('dt', {}, c.parents.length > 1 ? 'Parents' : 'Parent'), h('dd', {}, parentLinks)]),
       h('div', { class: 'rd-acts' }, commitActions(c).map((a) => h('button', { class: 'small-btn', title: a.title || a.label, disabled: a.disabled, onclick: a.run }, icon(a.icon), a.short || a.label)))));
+  if (g && !g.flat) d.style.setProperty('--lc', laneColor(g.row.col));
   row.after(d);
 }
 
