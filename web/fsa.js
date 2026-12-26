@@ -64,6 +64,8 @@ export function fsaFs(root) {
       await w.write(data);
       await w.close();
     },
+    /** 建資料夾(git init 用:git 要求 .git/objects、.git/refs 存在) */
+    async mkdir(path) { await dir(path, true); },
     /** 刪檔案;資料夾連內容一起刪(例如 .git/rebase-merge) */
     async remove(path) {
       mark(path); selfWrites.set(path, Date.now());

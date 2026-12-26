@@ -63,6 +63,19 @@ export class Repo {
     return r;
   }
 
+  /**
+   * git init:在還沒用 git 的資料夾建立 .git(預設分支 main),檔案不會變動。
+   * 瀏覽器不能設定執行權限,所以 core.filemode = false。HEAD 最後寫:中途失敗不會留下被當成 git 專案的半成品。
+   */
+  static async init(fs) {
+    if (await fs.read('.git/HEAD')) throw new GitError('這個資料夾已經是 git 專案了');
+    if (!fs.mkdir) throw new GitError('這種資料夾不能建立 git 專案');
+    for (const d of ['.git/objects/info', '.git/objects/pack', '.git/refs/heads', '.git/refs/tags', '.git/info']) await fs.mkdir(d);
+    await fs.write('.git/config', enc.encode('[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tlogallrefupdates = true\n'));
+    await fs.write('.git/info/exclude', enc.encode('# 這個專案自己要忽略、但不想寫進 .gitignore 的檔案(git ls-files --exclude-from=.git/info/exclude)\n'));
+    await fs.write('.git/HEAD', enc.encode('ref: refs/heads/main\n'));
+  }
+
   close() {
     for (const p of this.packs) p.close();
     this.packs = [];

@@ -153,7 +153,7 @@ try {
   await page.evaluate(() => { window.__open = (async () => window.webgit.openFolder(await (await navigator.storage.getDirectory()).getDirectoryHandle('outer')))(); });
   await page.waitForSelector('#dlg-repos[open]');
   const body = await page.textContent('#repos-body');
-  check('說明這不是專案的最上層、瀏覽器不能往上找', /沒有 \.git/.test(body) && /往上一層/.test(body) && /含有 \.git/.test(body), body);
+  check('說明這不是專案的最上層、瀏覽器不能往上找,也可以在這裡開始用 git', /沒有 \.git/.test(body) && /往上一層/.test(body) && /開始用 git/.test(body), body);
   const listed = await page.$$eval('#repos-list .repo-path', (x) => x.map((e) => e.textContent));
   check('列出底下的專案(略過 node_modules,不往專案裡面找)', listed.join(',') === 'group/proj-b,proj-a', listed.join(','));
   await page.locator('#repos-list .repo-pick', { hasText: 'group/proj-b' }).click();
@@ -161,7 +161,7 @@ try {
   check('點一個就開啟那個專案(物件在 pack 裡,經 File System Access 只讀需要的部分)', (await page.textContent('#repo-name')) === 'proj-b' && (await page.textContent('#log .row[data-oid] .msg')).includes('tiny') && (await page.evaluate(() => window.webgit.state.repo.packs.length)) === 1);
   await page.evaluate(() => { window.__open = (async () => window.webgit.openFolder(await (await (await navigator.storage.getDirectory()).getDirectoryHandle('outer')).getDirectoryHandle('plain')))(); });
   await page.waitForSelector('#dlg-repos[open]');
-  check('底下也沒有專案:說明找不到', /也沒有找到 git 專案/.test(await page.textContent('#repos-body')) && !(await page.isVisible('#repos-list')));
+  check('底下也沒有專案:說明找不到,主要按鈕是「在這裡開始用 git」', /也沒有 git 專案/.test(await page.textContent('#repos-body')) && !(await page.isVisible('#repos-list')) && (await page.isVisible('#repos-init')));
   await page.keyboard.press('Escape');
   await page.evaluate('window.__open');
   const recent = await page.evaluate(async () => { const r = await (await import('./fsa.js')).recentHandles(); return r.map((e) => e.handle.name); });

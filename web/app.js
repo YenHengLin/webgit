@@ -237,7 +237,13 @@ async function openFolder(handle) {
   if (gitFile) return openWithFs(fsaFs(handle), handle.name); // worktree / submodule:由 Repo.open 說明
   const found = await busy(`在「${handle.name}」底下找 git 專案…`, () => findReposBelow(handle));
   const sub = await pickRepoBelow(handle.name, found);
-  if (sub) await openFolder(sub);
+  if (sub === 'init') {
+    // 在這裡開始用 git(= git init),開起來後頂端的按鈕就是下一步「Commit N 個檔案」
+    if (await busy('建立 git 專案…', () => Repo.init(fsaFs(handle)).then(() => true))) {
+      await openFolder(handle);
+      toast(`已在「${handle.name}」開始用 git。下一步：按頂端的按鈕，把現在的檔案存成第一個 commit。`, 'ok');
+    }
+  } else if (sub) await openFolder(sub);
 }
 
 const FIND_SKIP = new Set(['node_modules', 'bower_components', 'vendor', 'target', 'dist', 'build', '__pycache__', 'venv']);
@@ -263,18 +269,19 @@ async function findReposBelow(root, { depth = 4, budgetMs = 3000, max = 50 } = {
 /** 選到的資料夾不是專案最上層:說明,並列出底下找到的專案。回傳選到的 handle 或 null */
 function pickRepoBelow(name, { repos, partial }) {
   const dlg = $('dlg-repos');
-  $('repos-body').textContent = `「${name}」裡沒有 .git，不是 git 專案的最上層。瀏覽器只能讀你選的資料夾，沒辦法往上一層找，請改選含有 .git 的那一層資料夾。`
-    + (repos.length ? `\n\n在它底下找到 ${repos.length} 個 git 專案${partial ? '（資料夾很多，只找了一部分）' : ''}，點一個直接開啟：`
-      : `\n\n它底下${partial ? '（只找了一部分）' : ' 4 層內'}也沒有找到 git 專案。`);
+  $('repos-title').textContent = repos.length ? '這不是 git 專案的最上層' : '這個資料夾還沒有用 git';
+  $('repos-body').textContent = repos.length
+    ? `「${name}」裡沒有 .git。瀏覽器只能讀你選的資料夾，沒辦法往上一層找。\n\n在它底下找到 ${repos.length} 個 git 專案${partial ? '（資料夾很多，只找了一部分）' : ''}，點一個直接開啟；或在「${name}」開始用 git：`
+    : `「${name}」裡沒有 .git，底下${partial ? '（只找了一部分）' : ' 4 層內'}也沒有 git 專案。\n\n要從這裡開始，按「在這裡開始用 git」：會建立 .git 資料夾，檔案不會變動。如果這是某個專案裡的子資料夾，請改選含有 .git 的那一層。`;
   let picked = null;
   setChildren($('repos-list'), repos.map((r) => h('li', {}, h('button', { type: 'button', class: 'repo-pick', title: `開啟 ${name}/${r.path}`, onclick: () => { picked = r.handle; dlg.close('ok'); } },
     icon('folder'), h('span', { class: 'repo-path' }, r.path)))));
   $('repos-list').hidden = !repos.length;
   return new Promise((resolve) => {
-    dlg.onclose = () => resolve(dlg.returnValue === 'pick' ? 'pick' : picked);
+    dlg.onclose = () => resolve(dlg.returnValue === 'pick' || dlg.returnValue === 'init' ? dlg.returnValue : picked);
     dlg.returnValue = '';
     dlg.showModal();
-    (dlg.querySelector('.repo-pick') || $('repos-other')).focus();
+    (dlg.querySelector('.repo-pick') || $('repos-init')).focus();
   }).then((r) => {
     if (r === 'pick') { pickFolder(); return null; }
     return r;
@@ -869,6 +876,20 @@ function fileSection(title, entries, actionLabel, action, emptyText, cls) {
     fileList(entries, emptyText, cls));
 }
 
+/** 沒有修改時,變更區直接寫出下一步(和頂端按鈕一致) */
+function cleanHint() {
+  if (!S.head.oid) return '還沒有任何檔案。把檔案放進這個資料夾，就會出現在這裡，再按頂端的按鈕存成第一個 commit。';
+  const st = nextStep();
+  const sy = S.sync;
+  if (!st) return '沒有修改，工作區是乾淨的。';
+  if (st.run === publish) return '沒有修改。下一步是發布：按頂端的「發布到遠端…」，貼上遠端網址就能推上去。';
+  if (sy && !sy.detached && sy.upstream && !sy.gone && sy.behind) return `沒有修改。遠端有 ${sy.behind} 個新的 commit，下一步是按頂端的「同步」拿進來。`;
+  if (sy && !sy.detached && (!sy.upstream || sy.gone)) return `沒有修改。下一步是推送：${branchLabel()} 還沒推到遠端，按頂端的「推送到遠端」。`;
+  if (sy?.ahead) return `沒有修改。下一步是推送：你有 ${sy.ahead} 個 commit 還沒推上去，按頂端的「推送 ${sy.ahead} 個 commit」。`;
+  if (sy) return '沒有修改，也和遠端同步好了。';
+  return '沒有修改，工作區是乾淨的。';
+}
+
 function renderWipPane() {
   const staged = stagedEntries(), changes = changeEntries();
   const canStash = wipCount() > 0 && !S.op && !!S.head.oid;
@@ -882,7 +903,7 @@ function renderWipPane() {
   autoGrow(); // 合併訊息是在表單隱藏時填進去的,顯示後要重新量高度
   const clean = !staged.length && !changes.length;
   $('files').replaceChildren(clean
-    ? h('p', { class: 'files-empty' }, '工作區是乾淨的，沒有需要 commit 的東西。')
+    ? h('p', { class: 'files-empty' }, cleanHint())
     : h('div', {},
       // 沒有暫存任何檔案時不顯示「已暫存」區:不用先懂「暫存」,直接按「全部暫存並 Commit」就好
       staged.length > 0 && fileSection('已暫存', staged, '全部取消暫存', () => { const ps = staged.map((x) => x.path); actFiles(ps, () => S.repo.unstage(ps)); }, '', 'staged'),

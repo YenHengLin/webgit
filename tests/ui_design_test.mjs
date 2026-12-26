@@ -2,7 +2,7 @@
 //   1. 文字對比:每段文字和它實際的底色(往上疊半透明背景、乘上 opacity)比,WCAG AA:一般字 ≥ 4.5、大字 ≥ 3。
 //   2. 字級:沒有小於 12px 的字。
 //   3. 點擊目標:按鈕、勾選框、選單項目至少 24×24(WCAG 2.2 AA 2.5.8);拖曳分隔線、文字中的連結除外。
-// 深色、淺色兩種主題,畫面:歡迎頁、變更 + diff、做完動作(復原提示)、操作紀錄、展開的 commit、右鍵選單、設定視窗、有修改時切換分支。截圖存到 tests/screenshots/design-*.png。
+// 深色、淺色兩種主題,畫面:歡迎頁、「在這裡開始用 git」、變更 + diff、做完動作(復原提示)、操作紀錄、展開的 commit、右鍵選單、設定視窗、有修改時切換分支。截圖存到 tests/screenshots/design-*.png。
 // 用法: node tests/ui_design_test.mjs [--report]   --report 只印數字不判定(改版前後對比用)
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -128,6 +128,16 @@ try {
       await shot(screen);
     };
     await measure('welcome');
+
+    // 選到還沒用 git 的資料夾:「在這裡開始用 git」對話框
+    await page.evaluate(async () => {
+      const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('plain', { create: true });
+      window.webgit.openFolder(d);
+    });
+    await page.waitForSelector('#dlg-repos[open]');
+    await measure('init', '#dlg-repos');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#dlg-repos:not([open])', { state: 'attached' });
 
     await page.evaluate(async (files) => {
       const opfs = await navigator.storage.getDirectory();

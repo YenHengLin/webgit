@@ -442,6 +442,27 @@ try {
   await opDone2(() => page.click('#toast .toast-act'));
   check('再帶回 main:修改回到 main,side 上不留東西', (await cur()) === home && (await pageRead('src/m7/f7.js')).includes('edited outside') && (await branchLi('side').locator('.parked').count()) === 0);
 
+  // ---------- 15. 選到還沒用 git 的資料夾:「在這裡開始用 git」;沒有修改時變更區寫出下一步
+  console.log('== 在這裡開始用 git');
+  await page.evaluate(async () => {
+    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('plain', { create: true });
+    const w = await (await d.getFileHandle('hello.txt', { create: true })).createWritable(); await w.write('hello\n'); await w.close();
+    window.webgit.openFolder(d); // 不等:它會等對話框關掉
+  });
+  await page.waitForSelector('#dlg-repos[open]');
+  check('沒有 .git 的資料夾:說明還沒有用 git,預設停在「在這裡開始用 git」', (await page.innerText('#repos-title')) === '這個資料夾還沒有用 git' && (await page.evaluate(() => document.activeElement.id)) === 'repos-init', await page.innerText('#repos-title'));
+  await page.click('#repos-init');
+  await page.waitForFunction(() => document.getElementById('repo-name').textContent === 'plain' && !document.getElementById('app').hidden); await idle();
+  check('按下去:開起來,提示下一步', (await page.innerText('#toast')).includes('開始用 git') && (await nextLabel()) === 'Commit 1 個檔案', `${await page.innerText('#toast')} / ${await nextLabel()}`);
+  check('建好的 .git 有 HEAD(main)和 objects、refs', await page.evaluate(async () => {
+    const fs = window.webgit.state.fs;
+    return new TextDecoder().decode(await fs.read('.git/HEAD')) === 'ref: refs/heads/main\n' && (await fs.list('.git')).some((e) => e.name === 'objects') && (await fs.list('.git')).some((e) => e.name === 'refs');
+  }));
+  await page.click('#btn-sync'); await page.fill('#commit-msg', '第一個 commit'); await page.click('#btn-sync');
+  await page.waitForFunction(() => document.querySelector('#btn-sync .sync-label').textContent === '發布到遠端…'); await idle();
+  await page.click('#wip-row'); await idle();
+  check('沒有修改時,變更區寫出下一步(發布)', (await page.innerText('#files')).includes('下一步是發布'), await page.innerText('#files'));
+
   check('沒有頁面錯誤、沒有瀏覽器內建的對話框', errors.length === 0, errors.join('\n'));
 } finally {
   await browser.close();

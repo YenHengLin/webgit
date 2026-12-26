@@ -7,6 +7,7 @@ export function nodeFs(root) {
   return {
     async read(p) { try { return new Uint8Array(await fs.readFile(abs(p))); } catch { return null; } },
     async write(p, data) { await fs.mkdir(path.dirname(abs(p)), { recursive: true }); await fs.writeFile(abs(p), data); },
+    async mkdir(p) { await fs.mkdir(abs(p), { recursive: true }); },
     async remove(p) { await fs.rm(abs(p), { recursive: true }); }, // 資料夾連內容一起刪
     async list(p) {
       try {

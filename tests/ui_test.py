@@ -353,7 +353,7 @@ def main():
         page.click("#btn-commit")
         page.wait_for_function("document.querySelectorAll('#files li[data-path]').length === 0")
         idle()
-        check("乾淨時檔案清單說明工作區是乾淨的", "工作區是乾淨的" in page.inner_text("#files"))
+        check("乾淨時檔案清單說明沒有修改", "沒有修改" in page.inner_text("#files"), page.inner_text("#files"))
 
         # 建立分支並切換(頁內對話框)
         dialog_msgs = []  # 瀏覽器內建的 confirm / alert 不應該出現(都改用 WebGit 自己的對話框)
