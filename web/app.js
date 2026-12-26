@@ -138,6 +138,8 @@ async function openWithFs(fs, name, recent = null) {
     if (!fs.cli) core = await loadCore(core.module); // 換新的 WASM instance:上一個專案用掉的記憶體才會真的還回去
     cancelSearch();
     $('log-filter').value = '';
+    $('file-filter').value = '';
+    dirOpen.clear();
     const st = settings();
     // SSH 遠端:由遠端的 git 指令計算;本機資料夾:WASM 引擎直接讀 .git
     const repo = fs.cli ? await CliRepo.open(fs) : await Repo.open(fs, core, { autocrlf: st.autocrlf, extraIgnore: st.ignore });
@@ -771,10 +773,10 @@ function stashText(s) {
 }
 
 /** 路徑拆成「淡色資料夾 + 檔名」,長路徑時資料夾先被截斷,檔名保持可見 */
-function pathEl(path) {
+function pathEl(path, nameOnly = false) {
   const trimmed = path.endsWith('/') ? path.slice(0, -1) : path;
   const i = trimmed.lastIndexOf('/');
-  const dir = i < 0 ? '' : trimmed.slice(0, i + 1);
+  const dir = i < 0 || nameOnly ? '' : trimmed.slice(0, i + 1);
   const file = trimmed.slice(i + 1) + (path.endsWith('/') ? '/' : '');
   return h('span', { class: 'path', title: path }, h('bdi', {}, dir && h('span', { class: 'dir' }, dir), h('span', { class: 'file' }, file)));
 }
@@ -822,7 +824,7 @@ async function confirmNoMarkers(paths) {
 
 const AREA_TITLE = { staged: '已暫存:下次 commit 會包含', changes: '還沒暫存', commit: '這個 commit 改過的檔案(唯讀)' };
 
-function fileLi(e) {
+function fileLi(e, depth = null) {
   const acts = [];
   if (e.area === 'staged') {
     if (e.st === 'M' || e.st === 'D') acts.push(iconBtn('undo', '捨棄修改(暫存區和檔案都還原成上一個 commit 的內容)', () => discardStaged(e.path), 'danger'));
@@ -832,8 +834,9 @@ function fileLi(e) {
     if (e.st === 'U' && !e.path.endsWith('/')) acts.push(iconBtn('trash', '刪除這個新檔案', () => deleteNewFile(e.path), 'danger'));
     acts.push(iconBtn('plus', '暫存', () => stageOne(e)));
   }
-  const li = h('li', { 'data-path': e.path, 'data-area': e.area, title: AREA_TITLE[e.area] },
-    stBadge(e.st), pathEl(e.path), acts.length > 0 && h('span', { class: 'acts' }, acts));
+  const tree = depth !== null;
+  const li = h('li', { 'data-path': e.path, 'data-area': e.area, title: tree ? `${e.path}\n${AREA_TITLE[e.area]}` : AREA_TITLE[e.area], class: tree ? 'tree' : null, style: tree ? `--d:${depth}` : null },
+    stBadge(e.st), pathEl(e.path, tree), acts.length > 0 && h('span', { class: 'acts' }, acts));
   // 點兩下 = 暫存 / 取消暫存(和 Sourcetree 一樣);舊 commit 的檔案不會有反應
   li.addEventListener('dblclick', (ev) => { if (!ev.target.closest('button')) stageOne(e); });
   return clickable(li, () => selectFile(e.area, e.path));
@@ -842,9 +845,144 @@ function fileLi(e) {
 // 檔案很多時(幾千個)先列 FILE_PAGE 個,避免 DOM 太重;底下可以「再顯示」一批或「全部列出」
 // 已經展開的數量記在 S.fileShow[cls](同一個畫面重畫時保留,換看別的 commit / stash 時重設)
 const FILE_PAGE = 2000, FILE_MORE = 2000;
-function fileList(entries, emptyText, cls) {
+// ---------- 平鋪 / 樹狀、篩選(未暫存、已暫存、commit 和 stash 的檔案清單共用)
+const TREE_KEY = 'webgit.fileTree';
+let fileTree = (() => { try { return localStorage.getItem(TREE_KEY) === 'tree'; } catch { return false; } })();
+const dirOpen = new Map(); // `${cls}\0${資料夾}` → 有沒有展開;沒記過的照預設(檔案很多時收合)
+const fileQuery = () => $('file-filter').value.trim();
+const matchFiles = (entries) => {
+  const q = fileQuery().toLowerCase();
+  return q ? entries.filter((e) => e.path.toLowerCase().includes(q)) : entries;
+};
+
+function buildTree(entries) {
+  const root = { name: '', path: '', dirs: new Map(), files: [] };
+  for (const e of entries) {
+    const parts = (e.path.endsWith('/') ? e.path.slice(0, -1) : e.path).split('/');
+    parts.pop();
+    let d = root;
+    for (const part of parts) {
+      if (!d.dirs.has(part)) d.dirs.set(part, { name: `${part}/`, path: `${d.path}${part}/`, dirs: new Map(), files: [] });
+      d = d.dirs.get(part);
+    }
+    d.files.push(e);
+  }
+  return root;
+}
+/** 只有一個子資料夾、沒有檔案的資料夾併成一行(src/components/) */
+function compactDir(d) {
+  while (d.dirs.size === 1 && !d.files.length) {
+    const [c] = d.dirs.values();
+    d = { ...c, name: d.name + c.name };
+  }
+  return d;
+}
+const dirFiles = (d, out = []) => { out.push(...d.files); d.dirs.forEach((c) => dirFiles(c, out)); return out; };
+
+function treeRows(ul, entries, cls, filtering) {
+  const big = entries.length > FILE_PAGE;
+  const walk = (d, depth) => {
+    for (const c of [...d.dirs.values()].sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const node = compactDir(c);
+      const open = filtering || (dirOpen.get(`${cls}\0${node.path}`) ?? !big);
+      ul.append(dirLi(node, depth, open, cls));
+      if (open) walk(node, depth + 1);
+    }
+    for (const e of d.files) ul.append(fileLi(e, depth));
+  };
+  walk(buildTree(entries), 0);
+}
+
+/** 資料夾那一行:點了收合 / 展開;右邊可以整個資料夾暫存、取消暫存、還原 */
+function dirLi(node, depth, open, cls) {
+  const files = dirFiles(node);
+  const area = files[0].area;
+  const acts = [];
+  const real = files.filter((e) => !e.path.endsWith('/')); // 巢狀 repo 不能暫存或還原
+  if (area === 'staged') {
+    const disc = real.filter((e) => e.st === 'M' || e.st === 'D');
+    if (disc.length) acts.push(iconBtn('undo', `捨棄 ${node.path} 裡 ${disc.length} 個檔案的修改(暫存區和檔案都還原成上一個 commit 的內容)`, () => discardDir(node.path, disc, 'staged'), 'danger'));
+    if (real.length) acts.push(iconBtn('minus', `取消暫存 ${node.path} 的 ${real.length} 個檔案`, () => stageDir(node.path, real, 'staged')));
+  } else if (area === 'changes') {
+    const disc = real.filter((e) => e.st === 'M' || e.st === 'D' || e.st === 'U');
+    if (disc.length) acts.push(iconBtn('undo', `還原 ${node.path} 的 ${disc.length} 個檔案(修改還原成已暫存的內容，新檔案刪掉)`, () => discardDir(node.path, disc, 'changes'), 'danger'));
+    if (real.length) acts.push(iconBtn('plus', `暫存 ${node.path} 的 ${real.length} 個檔案`, () => stageDir(node.path, real, 'changes')));
+  }
+  const li = h('li', { class: 'dir', 'data-dir': node.path, 'data-area': area, 'data-cls': cls, 'aria-expanded': String(open), style: `--d:${depth}`, title: `${node.path}(${files.length} 個改動)` },
+    h('span', { class: 'twisty' }, icon('chevron')),
+    h('span', { class: 'dname' }, h('bdi', {}, node.name)),
+    h('span', { class: 'n', 'aria-label': `${files.length} 個改動` }, files.length),
+    acts.length > 0 && h('span', { class: 'acts' }, acts));
+  // 資料夾上按空白鍵:整個暫存 / 取消暫存(點一下是收合,所以不用點兩下)
+  li.stageAll = real.length && area !== 'commit' ? () => stageDir(node.path, real, area) : null;
+  li.tabIndex = 0;
+  li.addEventListener('click', (ev) => { if (!ev.target.closest('button')) toggleDir(cls, node.path, !open); });
+  li.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target === li) { ev.preventDefault(); toggleDir(cls, node.path, !open); } });
+  return li;
+}
+
+function toggleDir(cls, path, open) {
+  if (fileQuery()) return; // 篩選時資料夾都展開
+  dirOpen.set(`${cls}\0${path}`, open);
+  redrawFiles();
+  [...$('files').querySelectorAll('li.dir')].find((x) => x.dataset.cls === cls && x.dataset.dir === path)?.focus();
+}
+
+/** 只重畫檔案清單(篩選、切換平鋪 / 樹狀、收合資料夾):不重讀 commit、不重算 diff */
+function redrawFiles() {
+  if (!S.drawFiles) return;
+  const box = $('files');
+  const top = box.scrollTop;
+  box.replaceChildren(S.drawFiles());
+  box.scrollTop = top;
+  markSelectedFile();
+}
+
+function setFileTree(on) {
+  fileTree = on;
+  try { localStorage.setItem(TREE_KEY, on ? 'tree' : 'flat'); } catch { /* 無痕模式 */ }
+  renderFilesBar();
+  redrawFiles();
+}
+
+function renderFilesBar(show = !$('files-bar').hidden) {
+  $('files-bar').hidden = !show;
+  $('mode-flat').classList.toggle('on', !fileTree);
+  $('mode-tree').classList.toggle('on', fileTree);
+  $('mode-flat').setAttribute('aria-pressed', String(!fileTree));
+  $('mode-tree').setAttribute('aria-pressed', String(fileTree));
+}
+
+/** 整個資料夾暫存 / 取消暫存:記進操作紀錄,可以用頂端「復原」退回 */
+async function stageDir(dir, files, area) {
+  const paths = files.map((e) => e.path);
+  const what = dir ? `${dir} 的 ${paths.length} 個檔案` : `符合篩選的 ${paths.length} 個檔案`;
+  if (area === 'staged') return actFiles(paths, undoable(`取消暫存 ${what}`, { paths }, () => S.repo.unstage(paths).then(() => true)), `已取消暫存 ${what}`);
+  if (!(await confirmNoMarkers(paths))) return;
+  return actFiles(paths, undoable(`暫存 ${what}`, { paths }, () => S.repo.stage(paths).then(() => true)), `已暫存 ${what}`);
+}
+
+/** 整個資料夾還原:修改還原(已暫存的連暫存區一起),新檔案刪掉;可以復原 */
+async function discardDir(dir, files, area) {
+  const paths = files.map((e) => e.path);
+  const added = files.filter((e) => e.st === 'U').map((e) => e.path);
+  const tracked = files.filter((e) => e.st !== 'U').map((e) => e.path);
+  const what = `${dir} 的 ${paths.length} 個檔案`;
+  if (!S.undo && !(await confirmDanger(`還原 ${what}？`, `${area === 'staged' ? '暫存區和檔案都會還原成上一個 commit 的內容' : '修改會還原成上次暫存的內容'}${added.length ? `，${added.length} 個新檔案會被刪掉` : ''}。這個動作無法復原。`, '還原'))) return;
+  await actFiles(paths, undoable(`還原 ${what}`, { paths, extra: added }, async () => {
+    if (area === 'staged') await S.repo.unstage(tracked);
+    if (tracked.length) await S.repo.discard(tracked);
+    for (const p of added) await S.fs.remove(p);
+    return true;
+  }), `已還原 ${what}`);
+}
+
+function fileList(all, emptyText, cls) {
   const ul = h('ul', { class: 'files' });
-  if (!entries.length) { ul.append(h('li', { class: 'empty' }, emptyText)); return ul; }
+  if (!all.length) { ul.append(h('li', { class: 'empty' }, emptyText)); return ul; }
+  const entries = matchFiles(all);
+  if (!entries.length) { ul.append(h('li', { class: 'empty' }, `沒有符合「${fileQuery()}」的檔案`)); return ul; }
+  if (fileTree) { treeRows(ul, entries, cls, !!fileQuery()); return ul; }
   S.fileShow ??= {};
   let shown = 0;
   const add = (n) => {
@@ -871,11 +1009,14 @@ function fileList(entries, emptyText, cls) {
   return ul;
 }
 
-function fileSection(title, entries, actionLabel, action, emptyText, cls) {
+/** action(要做的檔案):篩選時只對符合的檔案做,按鈕文字也跟著說 */
+function fileSection(title, entries, actionLabel, action, emptyText, cls, filteredLabel) {
+  const shown = matchFiles(entries);
+  const filtering = shown.length !== entries.length;
   return h('section', { class: `fsec ${cls}` },
     h('div', { class: 'fsec-head' },
-      h('h3', {}, title, h('span', { class: 'n' }, entries.length || '')),
-      entries.length > 0 && action && h('button', { class: 'ghost small-btn', onclick: action }, actionLabel)),
+      h('h3', {}, title, h('span', { class: 'n', title: filtering ? `符合篩選的 ${shown.length} 個 / 共 ${entries.length} 個` : null }, filtering ? `${shown.length} / ${entries.length}` : entries.length || '')),
+      shown.length > 0 && action && h('button', { class: 'ghost small-btn', onclick: () => action(shown) }, filtering ? filteredLabel(shown.length) : actionLabel)),
     fileList(entries, emptyText, cls));
 }
 
@@ -905,15 +1046,22 @@ function renderWipPane() {
   $('commit-form').hidden = false;
   autoGrow(); // 合併訊息是在表單隱藏時填進去的,顯示後要重新量高度
   const clean = !staged.length && !changes.length;
-  $('files').replaceChildren(clean
+  S.drawFiles = () => (clean
     ? h('p', { class: 'files-empty' }, cleanHint())
     : h('div', {},
       // 沒有暫存任何檔案時不顯示「已暫存」區:不用先懂「暫存」,直接按「全部暫存並 Commit」就好
-      staged.length > 0 && fileSection('已暫存', staged, '全部取消暫存', () => { const ps = staged.map((x) => x.path); actFiles(ps, () => S.repo.unstage(ps)); }, '', 'staged'),
-      fileSection('變更', changes, '全部暫存', async () => {
-        const paths = changes.map((x) => x.path);
+      staged.length > 0 && fileSection('已暫存', staged, '全部取消暫存', (list) => {
+        const ps = list.map((x) => x.path);
+        if (list.length === staged.length) actFiles(ps, () => S.repo.unstage(ps));
+        else stageDir(null, list, 'staged');
+      }, '', 'staged', (k) => `取消暫存這 ${k} 個`),
+      fileSection('變更', changes, '全部暫存', async (list) => {
+        const paths = list.filter((x) => !x.path.endsWith('/')).map((x) => x.path);
+        if (list.length !== changes.length) return stageDir(null, list.filter((x) => !x.path.endsWith('/')), 'changes');
         if (await confirmNoMarkers(paths)) actFiles(paths, () => S.repo.stage(paths));
-      }, '沒有其他修改。', 'changes')));
+      }, '沒有其他修改。', 'changes', (k) => `暫存這 ${k} 個`)));
+  renderFilesBar(!clean);
+  $('files').replaceChildren(S.drawFiles());
 
   const n = staged.length;
   const op = S.op;
@@ -959,7 +1107,9 @@ async function renderCommitPane(oid) {
     // 一般的 commit:標題、作者、hash 和操作按鈕都已經在中間的歷史裡(點了會往下展開),左欄只列檔案
     $('sel-head').hidden = true;
     $('sel-head').replaceChildren();
-    $('files').replaceChildren(fileSection('改過的檔案', changes.map((ch) => ({ area: 'commit', path: ch.path, st: ch.status })), null, null, empty, 'commit'));
+    S.drawFiles = () => fileSection('改過的檔案', changes.map((ch) => ({ area: 'commit', path: ch.path, st: ch.status })), null, null, empty, 'commit');
+    renderFilesBar(changes.length > 0);
+    $('files').replaceChildren(S.drawFiles());
     return changes.map((ch) => ({ area: 'commit', path: ch.path }));
   }
   // stash 不在中間的歷史裡:說明和「套用 / 刪除」放在左上
@@ -977,7 +1127,9 @@ async function renderCommitPane(oid) {
       ? [h('button', { class: 'small-btn', title: '套用並刪除這個 stash(pop)', onclick: () => doStashApply(stash, true) }, icon('unarchive'), '套用並刪除'),
         h('button', { class: 'small-btn danger', title: '刪除這個 stash', onclick: () => doStashDrop(stash) }, icon('trash'), '刪除')]
       : commitActions(c).map((a) => h('button', { class: 'small-btn', title: a.title || a.label, disabled: a.disabled, onclick: a.run }, icon(a.icon), a.short || a.label))));
-  $('files').replaceChildren(fileList(changes.map((ch) => ({ area: 'commit', path: ch.path, st: ch.status })), empty, 'stash'));
+  S.drawFiles = () => fileList(changes.map((ch) => ({ area: 'commit', path: ch.path, st: ch.status })), empty, 'stash');
+  renderFilesBar(changes.length > 0);
+  $('files').replaceChildren(S.drawFiles());
   return changes.map((ch) => ({ area: 'commit', path: ch.path }));
 }
 
@@ -2614,23 +2766,54 @@ function autoGrow() {
   t.style.height = `${Math.min(t.scrollHeight + 2, 180)}px`;
 }
 $('commit-msg').addEventListener('input', autoGrow);
-// 檔案清單:上下鍵換檔案,空白鍵暫存 / 取消暫存
+// 檔案清單:上下鍵換檔案,空白鍵暫存 / 取消暫存;樹狀時 ← → 收合 / 展開資料夾,資料夾上按空白鍵整個暫存
+const fileRows = () => [...$('files').querySelectorAll('li[data-path], li.dir')];
+const rowDepth = (li) => Number(li.style.getPropertyValue('--d')) || 0;
+function focusRow(li) {
+  if (!li) return;
+  li.focus();
+  li.scrollIntoView({ block: 'nearest' });
+  if (li.dataset.path) selectFile(li.dataset.area, li.dataset.path);
+}
 $('files').addEventListener('keydown', (e) => {
-  const li = e.target.closest('li[data-path]');
-  if (e.key === ' ' && li && li.dataset.area !== 'commit') {
-    e.preventDefault();
-    stageOne({ area: li.dataset.area, path: li.dataset.path });
+  if (e.target.closest('button')) return;
+  const li = e.target.closest('li[data-path], li.dir');
+  if (!li) return;
+  const dir = li.classList.contains('dir');
+  if (e.key === ' ') {
+    if (dir) { e.preventDefault(); li.stageAll?.(); }
+    else if (li.dataset.area !== 'commit') { e.preventDefault(); stageOne({ area: li.dataset.area, path: li.dataset.path }); }
+    return;
+  }
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    const open = li.getAttribute('aria-expanded') === 'true';
+    if (dir && (e.key === 'ArrowRight') !== open && !fileQuery()) { e.preventDefault(); toggleDir(li.dataset.cls, li.dataset.dir, !open); return; }
+    if (e.key === 'ArrowLeft' && (dir || li.classList.contains('tree'))) {
+      // 回到上一層資料夾
+      const rows = fileRows();
+      const d = rowDepth(li);
+      const parent = rows.slice(0, rows.indexOf(li)).reverse().find((x) => x.classList.contains('dir') && rowDepth(x) < d);
+      if (parent) { e.preventDefault(); parent.focus(); }
+    }
     return;
   }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-  const lis = [...$('files').querySelectorAll('li[data-path]')];
-  const i = lis.findIndex((x) => S.sel && x.dataset.area === S.sel.area && x.dataset.path === S.sel.path);
-  const next = lis[Math.max(0, Math.min(lis.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-  if (!next) return;
+  const rows = fileRows();
+  const i = rows.indexOf(li);
+  const next = rows[i + (e.key === 'ArrowDown' ? 1 : -1)];
   e.preventDefault();
-  next.focus();
-  selectFile(next.dataset.area, next.dataset.path);
+  if (next) focusRow(next);
+  else if (e.key === 'ArrowUp' && !$('files-bar').hidden) $('file-filter').focus();
 });
+// 篩選框:打字就篩選;↓ 跳到第一個檔案,Esc 清掉
+let fileFilterTimer;
+$('file-filter').addEventListener('input', () => { clearTimeout(fileFilterTimer); fileFilterTimer = setTimeout(redrawFiles, 120); });
+$('file-filter').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); clearTimeout(fileFilterTimer); redrawFiles(); focusRow(fileRows()[0]); }
+  else if (e.key === 'Escape' && $('file-filter').value) { e.preventDefault(); e.stopPropagation(); $('file-filter').value = ''; redrawFiles(); }
+});
+$('mode-flat').onclick = () => setFileTree(false);
+$('mode-tree').onclick = () => setFileTree(true);
 let filterTimer;
 $('log-filter').oninput = () => {
   clearTimeout(filterTimer);

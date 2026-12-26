@@ -189,6 +189,19 @@ console.log('已推送的 commit');
   await log.undo();
   check('有遠端但這個 commit 還沒推:直接拿掉', JSON.stringify(await snap(dir)) === JSON.stringify({ ...s, status: '?? q.txt', files: { ...s.files, 'q.txt': 'local only\n' } }), diffSnap(s, await snap(dir)));
 }
+{
+  // 整個資料夾暫存(含新檔)→ 取消暫存 → 復原取消暫存:新檔記錄時「不在 git 裡」,檢查時不能當成又改過
+  const { dir, repo, log } = await fresh();
+  await dirty(dir);
+  const paths = ['a.txt', 'new.txt'];
+  await log.record('暫存資料夾', { paths }, () => repo.stage(paths));
+  const staged = await snap(dir);
+  await log.record('取消暫存資料夾', { paths }, () => repo.unstage(paths));
+  const r = await log.undo();
+  check('取消暫存含新檔的資料夾,可以復原', JSON.stringify(await snap(dir)) === JSON.stringify(staged), `${JSON.stringify(r)}\n    ${diffSnap(staged, await snap(dir))}`);
+  await log.undo();
+  check('再復原暫存:新檔回到未追蹤、內容不變', git(dir, 'status', '--porcelain').split('\n').sort().join(',') === ' M a.txt,?? new.txt' && (await fs.readFile(path.join(dir, 'new.txt'), 'utf8')) === 'brand new\n', git(dir, 'status', '--porcelain'));
+}
 
 await fs.rm(root, { recursive: true, force: true });
 console.log(`\n${pass} 通過, ${fail} 失敗`);

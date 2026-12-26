@@ -125,7 +125,7 @@ export class UndoLog {
     for (const r of new Set([...Object.keys(before.refs), ...Object.keys(after.refs)])) {
       if (before.refs[r] !== after.refs[r]) refs[r] = [before.refs[r] || null, after.refs[r] || null];
     }
-    const e = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, label, time: Date.now(), paths: opts.paths || null, refs, files, op: after.op };
+    const e = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, label, time: Date.now(), paths: opts.paths || null, extra: scope.extra, refs, files, op: after.op };
     if (before.head !== after.head) e.head = [before.head, after.head];
     if (before.stashLog !== after.stashLog) e.stashLog = [before.stashLog, after.stashLog];
     if (before.indexKey !== after.indexKey || before.op !== after.op) {
@@ -154,7 +154,8 @@ export class UndoLog {
       if (entry.paths) { const want = new Set(entry.paths); idx = idx.filter((x) => want.has(x.path)); }
       if (entryKey(idx) !== entry.index.after) return '暫存區在這之後又改過,先把暫存區改回去再復原。';
     }
-    const work = await worktree(repo, { paths: entry.paths, extra: Object.keys(entry.files) });
+    // 用和記錄時一樣的範圍算現在的樣子:取消暫存的新檔案記錄時「不在 git 裡」(null),檢查時也要一樣
+    const work = await worktree(repo, { paths: entry.paths, extra: entry.extra || Object.keys(entry.files) });
     for (const [p, [, b]] of Object.entries(entry.files)) {
       const cur = work.get(p) || null;
       if (entry.op && cur && b && cur.raw) continue; // 衝突檔:使用者可能已經改過,放棄時一樣會丟掉(和「放棄合併」相同)

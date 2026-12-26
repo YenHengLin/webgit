@@ -172,14 +172,15 @@ try {
   // ---------- 4. 點 commit:說明只在中間展開一份,左欄只列檔案
   console.log('== commit 說明不重複');
   const rowOf = (msg) => page.locator('#log .row[data-oid]', { hasText: msg }).first();
-  const filesTop = () => page.evaluate(() => document.getElementById('files').getBoundingClientRect().top);
+  // 檔案清單(上方的篩選列算在清單裡)
+  const filesTop = () => page.evaluate(() => { const bar = document.getElementById('files-bar'); return (bar.hidden ? document.getElementById('files') : bar).getBoundingClientRect().top; });
   await rowOf('改第 30 次').click();
   await page.waitForSelector('.row-detail'); await idle();
   check('中間展開了完整說明與操作按鈕', (await page.innerText('.row-detail')).includes('第 30 次的說明') && (await page.locator('.row-detail .rd-acts button').count()) === 5);
   const paneTop = () => page.evaluate(() => document.querySelector('.files-pane').getBoundingClientRect().top);
   check('左欄不重複顯示 commit 的標題、說明和按鈕,只列檔案', !(await page.isVisible('#sel-head')) && !(await page.innerText('#files')).includes('第 30 次的說明')
     && (await page.innerText('#files .fsec-head h3')).startsWith('改過的檔案'));
-  check('檔案清單從左欄下半部的最上面開始', (await filesTop()) - (await paneTop()) < 4, JSON.stringify([await paneTop(), await filesTop()]));
+  check('檔案清單(含篩選列)從左欄下半部的最上面開始', (await filesTop()) - (await paneTop()) < 4, JSON.stringify([await paneTop(), await filesTop()]));
   await rowOf('改第 30 次').click(); // 再點一次 = 收合
   await page.waitForFunction(() => !document.querySelector('.row-detail'));
   check('收合中間的說明:左欄仍然只列檔案', !(await page.isVisible('#sel-head')) && (await page.innerText('#files')).includes('src/'));

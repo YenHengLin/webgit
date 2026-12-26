@@ -115,6 +115,13 @@
         <div id="sel-head" class="sel-head"></div>
         <div id="merge-banner" class="notice warn merge-banner" hidden></div>
         <div id="gut-head" class="hgutter" role="separator" aria-orientation="horizontal" aria-label="調整 commit 說明區的高度" tabindex="0" title="上下拖曳調整說明區高度，雙擊還原" hidden></div>
+        <div id="files-bar" class="files-bar" hidden>
+          <label class="search"><i data-icon="search"></i><input id="file-filter" type="search" placeholder="篩選檔案" aria-label="篩選檔案:打檔名或路徑的一部分" autocomplete="off" spellcheck="false"></label>
+          <div id="files-mode" class="seg" role="group" aria-label="檔案清單顯示方式">
+            <button id="mode-flat" type="button" title="一個檔案一行，列出完整路徑">平鋪</button>
+            <button id="mode-tree" type="button" title="照資料夾分層，資料夾可以收合">樹狀</button>
+          </div>
+        </div>
         <div id="files" class="files-scroll"></div>
         <div id="commit-form" class="commit-form" hidden>
           <textarea id="commit-msg" rows="1" placeholder="Commit 訊息(Ctrl+Enter 送出)" aria-label="Commit 訊息"></textarea>
