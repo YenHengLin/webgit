@@ -534,6 +534,13 @@ export class CliRepo {
   }
 
   // ------------------------------------------------------------ 遠端同步:fetch / pull / push
+  /** 加一個遠端(發布到遠端用);網址不能以 - 開頭(會被 git 當成選項) */
+  async addRemote(name, url) {
+    if (!url || url.startsWith('-')) throw new GitError('遠端網址不正確');
+    await this.git(['remote', 'add', '--', name, url], { what: '加上遠端' });
+    await this.loadConfig();
+  }
+
   async remotes() {
     const r = await this.git(['remote'], { check: false });
     return r.text().split('\n').filter(Boolean);

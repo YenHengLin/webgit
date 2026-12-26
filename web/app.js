@@ -453,13 +453,9 @@ function renderHeader() {
 /** 同步按鈕:上面的 ahead / behind 標記;個別的 Fetch / Pull / Push 在 ▾ 選單 */
 function renderSync() {
   const sy = S.sync, b = $('sync-badge');
-  // 本機資料夾:專案沒有設定任何遠端(git remote)時,同步沒有對象,不顯示
-  const hasRemote = Object.keys(S.repo?.config || {}).some((k) => /^remote\..+\.url$/.test(k));
-  $('sync-group').hidden = !sy && !(S.bridge && hasRemote);
+  renderNext();
   b.hidden = !sy;
-  $('btn-sync').disabled = !!sy?.detached;
-  $('btn-sync').classList.toggle('pending', !!(sy && !sy.detached && (sy.ahead || sy.behind || !sy.upstream || sy.gone)));
-  if (!sy) { $('btn-sync').title = '同步:抓取遠端的新 commit 合併進來,再把你的 commit 推上去'; return; }
+  if (!sy) return;
   let text, cls = '', tip;
   if (sy.detached) { text = '無分支'; tip = '目前不在任何分支上,不能 Pull / Push'; }
   else if (!sy.upstream) { text = '未推送'; cls = 'warn'; tip = '這個分支還沒有對應的遠端分支(upstream);按 Push 會建立'; }
@@ -472,9 +468,79 @@ function renderSync() {
   b.textContent = text;
   b.className = `sync-badge ${cls}`;
   b.title = tip;
-  $('btn-sync').title = sy.detached ? '目前不在任何分支上,不能同步'
-    : !sy.upstream || sy.gone ? `同步:把 ${sy.branch || branchLabel()} 推到遠端並建立對應的遠端分支`
-      : `同步:${tip}\n按一下會抓取 ${sy.upstream} 的新 commit 合併進來,再把你的 commit 推上去`;
+}
+
+const hasRemote = () => (S.fs?.cli ? (S.sync?.remotes ? S.sync.remotes.length > 0 : true) : Object.keys(S.repo?.config || {}).some((k) => /^remote\..+\.url$/.test(k)));
+
+/**
+ * 頂端的主要按鈕:跟著狀態告訴你下一步。
+ * 有修改 →「Commit N 個檔案」;commit 完 →「推送 N 個 commit」;推完 → 灰色的「已同步」;沒有遠端 →「發布到遠端…」。
+ * 推送 / 同步都走「同步」(先抓遠端的新 commit,分岔時先問),比單純 push 安全。
+ */
+function nextStep() {
+  if (!S.repo || !S.status) return null;
+  if (S.op) return { label: '先處理衝突', title: `${OP_NAME[S.op.kind] || '操作'}還沒完成：到「未提交的變更」處理`, run: () => selectWip(), cls: 'warn' };
+  const n = stagedEntries().length || changeEntries().length;
+  if (n) return { label: `Commit ${n} 個檔案`, title: '把修改存成一個 commit(寫一句這次改了什麼就好)', run: commitFromHeader, cls: 'primary', icon: 'check' };
+  const remoteOk = !!S.fs?.cli || !!S.bridge; // 線上版(沒有 serve.py)不能推送
+  if (!remoteOk || !S.head?.oid) return null;
+  if (!hasRemote()) return { label: '發布到遠端…', title: '貼上遠端儲存庫的網址(例如 GitHub 上新建的空儲存庫),加上並推送', run: publish, cls: 'primary', icon: 'cloud' };
+  const sy = S.sync;
+  if (!sy) return { label: '同步', title: '抓取遠端的新 commit 合併進來,再把你的 commit 推上去', run: doSync };
+  if (sy.detached) return { label: '同步', title: '目前不在任何分支上,不能同步', disabled: true };
+  if (!sy.upstream || sy.gone) return { label: '推送到遠端', title: `把 ${sy.branch || branchLabel()} 推到遠端並建立對應的遠端分支`, run: doSync, cls: 'primary', icon: 'up' };
+  if (sy.behind) return { label: `同步(遠端有 ${sy.behind} 個新 commit)`, title: `抓取 ${sy.upstream} 的新 commit 合併進來${sy.ahead ? `,再推送你的 ${sy.ahead} 個 commit` : ''}`, run: doSync, cls: 'primary' };
+  if (sy.ahead) return { label: `推送 ${sy.ahead} 個 commit`, title: `推到 ${sy.upstream}(會先檢查遠端有沒有新的 commit)`, run: doSync, cls: 'primary', icon: 'up' };
+  return { label: '已同步', title: `和 ${sy.upstream} 一樣。按一下檢查遠端有沒有新的 commit`, run: doSync, cls: 'synced', icon: 'check' };
+}
+
+function renderNext() {
+  const st = nextStep();
+  $('sync-group').hidden = !st;
+  if (!st) return;
+  const btn = $('btn-sync');
+  btn.className = `sync-btn ${st.cls || ''}`;
+  btn.disabled = !!st.disabled;
+  btn.title = st.title;
+  btn.setAttribute('aria-label', st.label);
+  btn.querySelector('.sync-label').textContent = st.label;
+  btn.querySelector('i[data-icon]').innerHTML = icon(st.icon || 'sync').innerHTML;
+  S.next = st;
+  // Fetch / Pull / Push 只在有遠端時才有意義
+  $('btn-sync-more').hidden = !(S.fs?.cli || S.bridge) || !hasRemote();
+}
+
+/** 頂端的「Commit N 個檔案」:還沒寫訊息就先帶到訊息框 */
+async function commitFromHeader() {
+  if (S.view?.kind !== 'wip') await selectWip();
+  if (!$('commit-msg').value.trim()) {
+    $('commit-msg').focus();
+    toast('寫一句這次改了什麼，再按一次(或 Ctrl+Enter)就會 commit。');
+    return;
+  }
+  await doCommit();
+}
+
+/** 沒有遠端:貼上網址 → 加成 origin → 推送(不用回命令列打 git remote add) */
+async function publish() {
+  const ans = await askOp({
+    title: '發布到遠端',
+    body: '貼上遠端儲存庫的網址，例如在 GitHub / GitLab 上新建的空儲存庫。會把它加成 origin，再把目前的分支推上去。',
+    input: { label: '遠端網址', placeholder: 'https://github.com/me/project.git' }, ok: '加上並推送',
+  });
+  if (!ans) return;
+  const url = ans.input.trim();
+  if (!url || url.startsWith('-') || /\s/.test(url)) { toast('請貼上遠端儲存庫的網址，例如 https://github.com/me/project.git', 'err'); return; }
+  const sr = await syncer();
+  if (!sr) return;
+  const r = await busy('發布中…', async () => {
+    await sr.addRemote('origin', url);
+    await S.repo.loadConfig?.();
+    return sr.push();
+  });
+  if (r) toast(`已發布：${branchLabel()} 推到了 ${r.upstream}。之後按頂端的按鈕就會同步。`, 'ok');
+  await refresh();
+  S.opSeq = (S.opSeq || 0) + 1;
 }
 
 /** ▾:個別執行 Fetch / Pull / Push(進階) */
@@ -2151,6 +2217,7 @@ async function actFiles(paths, fn, okMsg) {
   if (!done) { await refresh(); return; }
   if (okMsg && r !== undefined) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok', undoAction());
   renderWipRow();
+  renderNext();
   await busy('讀取…', renderSelection);
   await renderUndo();
 }
@@ -2317,7 +2384,7 @@ $('btn-open').onclick = pickFolder;
 $('btn-switch-repo').onclick = () => (S.fs?.remote || !$('ssh-target').disabled ? showWelcome() : pickFolder());
 $('ssh-form').onsubmit = (e) => { e.preventDefault(); connectSsh($('ssh-target').value); };
 $('btn-refresh').onclick = () => { S.repo?.forgetWorktree?.(); refresh(); }; // 按的時候整個重掃(萬一漏了變動通知)
-$('btn-sync').onclick = doSync;
+$('btn-sync').onclick = () => S.next?.run?.();
 $('btn-sync-more').onclick = () => { const r = $('btn-sync').getBoundingClientRect(); syncMenu({ x: r.left, y: r.bottom + 4 }); };
 $('btn-settings').onclick = openSettings;
 $('btn-new-branch').onclick = () => newBranch();

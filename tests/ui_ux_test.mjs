@@ -267,14 +267,23 @@ try {
   await page.locator('#files li[data-path="new-staged.txt"] button[aria-label="刪除這個新檔案"]').click();
   await page.waitForFunction(() => !document.querySelector('#files li[data-path]')); await idle();
 
-  // ---------- 8. 本機資料夾沒有設定遠端:不顯示 Fetch / Pull / Push;加了遠端就出現
-  console.log('== 沒有遠端時的同步按鈕');
-  check('沒有設定遠端:不顯示 Fetch / Pull / Push', await page.isHidden('#sync-group'));
+  // ---------- 8. 下一步按鈕:沒有遠端時是「發布到遠端…」(沒有 Fetch / Pull / Push);加了遠端變「同步」;有修改是「Commit N 個檔案」
+  console.log('== 下一步按鈕');
+  const nextLabel = () => page.innerText('#btn-sync .sync-label');
+  check('沒有設定遠端、沒有修改:主要按鈕是「發布到遠端…」,沒有 Fetch / Pull / Push 的 ▾', (await nextLabel()) === '發布到遠端…' && await page.isHidden('#btn-sync-more'), await nextLabel());
   const cfg = await pageRead('.git/config');
   await pageWrite('.git/config', `${cfg}[remote "origin"]\n\turl = https://example.invalid/ux.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
-  check('命令列加了 remote 之後重新整理:出現「同步」', await page.isVisible('#btn-sync'));
+  check('命令列加了 remote 之後重新整理:變成「同步」,▾ 出現', (await nextLabel()) === '同步' && await page.isVisible('#btn-sync-more'), await nextLabel());
   await pageWrite('.git/config', cfg);
-  check('拿掉 remote:又隱藏', await page.isHidden('#sync-group'));
+  check('拿掉 remote:又變回「發布到遠端…」', (await nextLabel()) === '發布到遠端…' && await page.isHidden('#btn-sync-more'));
+  await pageWrite('notes.md', 'n\n');
+  check('有修改:主要按鈕是「Commit 1 個檔案」', (await nextLabel()) === 'Commit 1 個檔案', await nextLabel());
+  await page.click('#btn-sync');
+  check('還沒寫訊息就按:帶到訊息框,先不 commit', (await page.evaluate(() => document.activeElement.id)) === 'commit-msg' && (await nextLabel()) === 'Commit 1 個檔案');
+  await page.fill('#commit-msg', '加筆記');
+  await page.click('#btn-sync');
+  await page.waitForFunction(() => document.querySelector('#btn-sync .sync-label').textContent === '發布到遠端…'); await idle();
+  check('寫好訊息再按:commit 完成,按鈕換成下一步「發布到遠端…」', (await page.evaluate(() => window.webgit.state.repo.readCommit(window.webgit.state.head.oid).then((c) => c.message.trim()))) === '加筆記');
 
   // ---------- 9. 很大的 diff:先畫 3,000 行,可以再多顯示或全部顯示
   console.log('== 大 diff 顯示全部');

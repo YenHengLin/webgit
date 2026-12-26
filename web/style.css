@@ -535,3 +535,9 @@ button.danger-btn:hover { filter: brightness(1.08); background: var(--del); }
 .toast .toast-act { margin-left: 4px; align-self: center; flex: none; padding: 2px 10px; min-height: 26px; }
 .menu-item .menu-hint.undo-time { margin-left: auto; }
 .reflist li .parked { font-family: var(--sans); font-size: 12px; font-weight: 500; color: var(--mod); white-space: nowrap; }
+/* 下一步按鈕:跟著狀態換字;已同步時是灰色的 */
+.sync-group .sync-btn .sync-badge { display: none; } /* ↑↓ 的數字改寫在按鈕上 */
+.sync-group .sync-btn.synced { color: var(--muted); }
+.sync-group .sync-btn.warn { color: var(--mod); }
+.sync-group .sync-more[hidden] { display: none; }
+.sync-group .sync-btn:only-child, .sync-group .sync-btn:has(+ .sync-more[hidden]) { border-radius: var(--r-sm); }

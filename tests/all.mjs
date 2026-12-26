@@ -17,6 +17,7 @@ const TESTS = [
   ['local_sync', 'node', 'local_sync.mjs'],
   ['ui_sync_test', 'node', 'ui_sync_test.mjs'],
   ['ui_localsync_test', 'node', 'ui_localsync_test.mjs'],
+  ['ui_publish_test', 'node', 'ui_publish_test.mjs'],
   ['ui_logmore_test', 'node', 'ui_logmore_test.mjs'],
   ['ui_recent_test', 'node', 'ui_recent_test.mjs'],
   ['ui_search_test', 'node', 'ui_search_test.mjs'],
