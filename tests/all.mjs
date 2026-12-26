@@ -10,6 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const py = process.platform === 'win32' ? 'python' : 'python3';
 const TESTS = [
   ['run', 'node', 'run.mjs'],
+  ['undo_test', 'node', 'undo_test.mjs'],
   ['remote_git', 'node', 'remote_git.mjs'],
   ['remote_sync', 'node', 'remote_sync.mjs'],
   ['local_sync', 'node', 'local_sync.mjs'],

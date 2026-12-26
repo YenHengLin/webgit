@@ -5,6 +5,7 @@ import { sshAvailable, serveAvailable, openSsh, findLocalRepo } from './remotefs
 import { CliRepo } from './gitcli.js';
 import { openLocalSyncer } from './localsync.js';
 import { parseConflicts, applyChoices, resolveBlock, hasMarkers } from './conflict.js';
+import { UndoLog } from './undo.js';
 
 const $ = (id) => document.getElementById(id);
 const h = (tag, attrs = {}, ...kids) => {
@@ -92,13 +93,15 @@ const S = { repo: null, fs: null, name: '', head: null, refs: [], status: null, 
 
 // ------------------------------------------------------------ 共用 UI
 let toastTimer;
-function toast(msg, kind = '') {
+/** action:{label, run}(例如「復原」)——有按鈕時提示多留一會兒 */
+function toast(msg, kind = '', action = null) {
   const t = $('toast');
-  t.replaceChildren(icon(kind === 'err' ? 'alert' : 'check'), h('span', {}, msg));
+  const btn = action && h('button', { class: 'toast-act', onclick: () => { t.hidden = true; action.run(); } }, action.label);
+  t.replaceChildren(icon(kind === 'err' ? 'alert' : 'check'), h('span', {}, msg), btn || '');
   t.className = 'toast ' + kind;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), kind === 'err' ? 8000 : 3000);
+  toastTimer = setTimeout(() => (t.hidden = true), kind === 'err' || action ? 8000 : 3000);
 }
 
 let busyDepth = 0;
@@ -137,7 +140,7 @@ async function openWithFs(fs, name, recent = null) {
     // SSH 遠端:由遠端的 git 指令計算;本機資料夾:WASM 引擎直接讀 .git
     const repo = fs.cli ? await CliRepo.open(fs) : await Repo.open(fs, core, { autocrlf: st.autocrlf, extraIgnore: st.ignore });
     if (st.name || st.email) repo.author = { name: st.name || repo.identity().name, email: st.email || repo.identity().email };
-    Object.assign(S, { repo, fs, name, recentId: recent?.id || null, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined, status: null, stashes: [], logKey: null });
+    Object.assign(S, { repo, fs, name, undo: fs.cli ? null : new UndoLog(repo), undoFresh: false, recentId: recent?.id || null, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined, status: null, stashes: [], logKey: null });
     $('welcome').hidden = true;
     $('app').hidden = false;
     $('repo-info').hidden = false;
@@ -421,6 +424,7 @@ async function refresh() {
     renderRefs();
     await renderLog({ reuse: true });
     await renderSelection();
+    await renderUndo();
   });
 }
 
@@ -1814,12 +1818,12 @@ async function runOp(text, fn, okMsg) {
     if (r.type === 'conflict' || conflicts.length) {
       S.view = { kind: 'wip' };
       S.sel = null;
-      toast(`${r.step ? `第 ${r.step} / ${r.total} 個 commit ` : ''}有 ${conflicts.length} 個檔案衝突，先停在這裡。\n在變更區點標 C 的檔案，右邊可以逐處選擇要哪一邊。`, 'err');
+      toast(`${r.step ? `第 ${r.step} / ${r.total} 個 commit ` : ''}有 ${conflicts.length} 個檔案衝突，先停在這裡。\n在變更區點標 C 的檔案，右邊可以逐處選擇要哪一邊。`, 'err', undoAction());
     } else {
       // 完成後回到目前分支的歷史,看剛產生的結果
       S.filter = null;
       S.view = null;
-      toast(okMsg(r), 'ok');
+      toast(okMsg(r), 'ok', undoAction());
     }
   }
   await refresh();
@@ -1834,7 +1838,7 @@ async function doMerge(r) {
     check: { label: '一定建立 merge commit(即使可以直接快轉)', checked: false }, ok: '合併',
   });
   if (!ans) return;
-  await runOp('合併中…', () => S.repo.merge(r.type === 'commit' ? r.oid : r.short, { noFF: ans.check }), (x) =>
+  await runOp('合併中…', undoable(`合併 ${r.short}`, {}, () => S.repo.merge(r.type === 'commit' ? r.oid : r.short, { noFF: ans.check })), (x) =>
     x.type === 'up-to-date' ? `${cur} 已經包含 ${r.short} 的所有 commit，不用合併。`
       : x.type === 'ff' ? `已快轉到 ${r.short}(兩邊沒有分岔，不需要 merge commit)` : `已合併 ${r.short}(${x.oid.slice(0, 7)})`);
 }
@@ -1847,7 +1851,7 @@ async function doRebase(r) {
     ok: 'Rebase',
   });
   if (!ans) return;
-  await runOp('Rebase 中…', () => S.repo.rebase(r.type === 'commit' ? r.oid : r.short), (x) =>
+  await runOp('Rebase 中…', undoable(`把 ${cur} rebase 到 ${r.short}`, {}, () => S.repo.rebase(r.type === 'commit' ? r.oid : r.short)), (x) =>
     x.type === 'up-to-date' ? `${cur} 已經接在 ${r.short} 最新的 commit 後面，不用 rebase。`
       : x.type === 'ff' ? `${cur} 沒有自己的 commit，已直接移到 ${r.short}。` : `Rebase 完成：重新套用了 ${x.count} 個 commit。`);
 }
@@ -2001,14 +2005,14 @@ async function doCherryPick(c) {
   const subject = c.message.split('\n')[0];
   const ans = await askOp({ title: `Cherry-pick 到 ${cur}`, body: `把「${subject}」(${c.oid.slice(0, 7)})的變更複製一份，接到 ${cur} 最後面。作者和訊息會保留。`, ok: 'Cherry-pick' });
   if (!ans) return;
-  await runOp('Cherry-pick 中…', () => S.repo.cherryPick(c.oid), (x) => `已複製到 ${cur}(${x.oid.slice(0, 7)})`);
+  await runOp('Cherry-pick 中…', undoable(`Cherry-pick「${subject}」`, {}, () => S.repo.cherryPick(c.oid)), (x) => `已複製到 ${cur}(${x.oid.slice(0, 7)})`);
 }
 
 async function doRevert(c) {
   const subject = c.message.split('\n')[0];
   const ans = await askOp({ title: `Revert「${subject}」`, body: `新增一個 commit，內容剛好抵銷 ${c.oid.slice(0, 7)} 的變更。原本的 commit 會留在歷史裡。`, ok: 'Revert' });
   if (!ans) return;
-  await runOp('Revert 中…', () => S.repo.revert(c.oid), (x) => `已新增 revert commit(${x.oid.slice(0, 7)})`);
+  await runOp('Revert 中…', undoable(`Revert「${subject}」`, {}, () => S.repo.revert(c.oid)), (x) => `已新增 revert commit(${x.oid.slice(0, 7)})`);
 }
 
 async function doStash() {
@@ -2029,10 +2033,10 @@ async function doStashApply(s, pop) {
 }
 
 async function doStashDrop(s) {
-  const ans = await askOp({ title: `刪除 ${s.name}？`, body: `「${stashText(s)}」裡收起來的修改會被丟掉，這個動作無法從 WebGit 復原。`, ok: '刪除', danger: true });
-  if (!ans) return;
+  // 本機資料夾可以復原,不用先確認;SSH 遠端沒有復原,照舊先問
+  if (!S.undo && !(await askOp({ title: `刪除 ${s.name}？`, body: `「${stashText(s)}」裡收起來的修改會被丟掉，這個動作無法從 WebGit 復原。`, ok: '刪除', danger: true }))) return;
   if (S.view?.kind === 'commit' && S.view.oid === s.oid) S.view = null;
-  await act(() => S.repo.stashDrop(s.index).then(() => true), `已刪除 ${s.name}`);
+  await act(undoable(`刪除 ${s.name}(${stashText(s)})`, {}, () => S.repo.stashDrop(s.index).then(() => true)), `已刪除 ${s.name}`);
 }
 
 async function abortOp() {
@@ -2057,10 +2061,69 @@ async function rebaseSkip() {
   await runOp('繼續 rebase…', () => S.repo.rebaseSkip(), (x) => `Rebase 完成：共 ${x.count} 個 commit(略過了 1 個)`);
 }
 
+// ------------------------------------------------------------ 復原
+/**
+ * 把動作包成可以復原:做之前先備份分支位置、暫存區、會被動到的檔案(存在 .git/webgit)。
+ * 只有本機資料夾有;SSH 遠端的檔案在另一台主機上,這一版還沒做,照舊先確認再做。
+ */
+function undoable(label, opts, fn) {
+  if (!S.undo) return fn;
+  return async () => {
+    const last = (await S.undo.load()).at(-1)?.id;
+    const r = await S.undo.record(label, opts, fn);
+    S.undoFresh = S.undo.list.at(-1)?.id !== last;
+    return r;
+  };
+}
+/** 剛做完一個可以復原的動作:提示裡放「復原」按鈕 */
+const undoAction = () => (S.undoFresh ? ((S.undoFresh = false), { label: '復原', run: () => undoTo(0) }) : null);
+
+/** 復原最新的 k + 1 個動作(k = 0:只復原上一個) */
+async function undoTo(k) {
+  if (!S.undo) return;
+  S.undoFresh = false;
+  const done = [];
+  await busy('復原中…', async () => { for (let i = 0; i <= k; i++) done.push(await S.undo.undo()); });
+  const last = done.at(-1);
+  if (last) {
+    toast(last.reverted ? `「${last.label}」已經推到遠端，所以改成新增一個抵銷它的 commit(${last.reverted.slice(0, 7)})，原本的 commit 留在歷史裡。`
+      : done.length > 1 ? `已回到「${last.label}」之前(復原了 ${done.length} 個動作)` : `已復原「${last.label}」`, 'ok');
+    S.view = null;
+    S.sel = null;
+  }
+  await refresh();
+  S.opSeq = (S.opSeq || 0) + 1;
+}
+
+async function renderUndo() {
+  const g = $('undo-group');
+  g.hidden = !S.repo;
+  if (!S.repo) return;
+  if (!S.undo) {
+    $('btn-undo').disabled = $('btn-undo-list').disabled = true;
+    $('btn-undo').title = 'SSH 遠端的專案還不能復原：備份要存在遠端那台主機上，這一版還沒做。';
+    return;
+  }
+  const list = await S.undo.load();
+  const last = list.at(-1);
+  $('btn-undo').disabled = $('btn-undo-list').disabled = !last;
+  $('btn-undo').title = last ? `復原「${last.label}」(Ctrl+Z)` : '還沒有可以復原的動作';
+}
+
+$('btn-undo').onclick = () => undoTo(0);
+$('btn-undo-list').onclick = async (e) => {
+  const list = (await S.undo?.load()) || [];
+  const r = e.currentTarget.getBoundingClientRect();
+  openMenu({ x: r.right - 300, y: r.bottom + 4 }, '操作紀錄：點一個動作，回到它之前', [...list].reverse().map((x, k) => ({
+    icon: 'undo', label: x.label, hint: relTime(x.time / 1000),
+    title: `回到「${x.label}」之前${k ? `(比它新的 ${k} 個動作也會一起復原)` : ''}`, run: () => undoTo(k),
+  })));
+};
+
 // ------------------------------------------------------------ 動作
 async function act(fn, okMsg) {
   const r = await busy('處理中…', fn);
-  if (okMsg && r !== undefined) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok');
+  if (okMsg && r !== undefined) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok', undoAction());
   await refresh();
 }
 
@@ -2079,27 +2142,28 @@ async function actFiles(paths, fn, okMsg) {
     return x;
   });
   if (!done) { await refresh(); return; }
-  if (okMsg && r !== undefined) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok');
+  if (okMsg && r !== undefined) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok', undoAction());
   renderWipRow();
   await busy('讀取…', renderSelection);
+  await renderUndo();
 }
 
 async function discard(path) {
-  if (!(await confirmDanger(`捨棄 ${path} 的修改？`, '檔案會還原成上次暫存的內容，這個動作無法復原。', '捨棄修改'))) return;
-  await actFiles([path], () => S.repo.discard([path]).then(() => true), `已捨棄 ${path} 的修改`);
+  if (!S.undo && !(await confirmDanger(`捨棄 ${path} 的修改？`, '檔案會還原成上次暫存的內容，這個動作無法復原。', '捨棄修改'))) return;
+  await actFiles([path], undoable(`捨棄 ${path} 的修改`, { paths: [path] }, () => S.repo.discard([path]).then(() => true)), `已捨棄 ${path} 的修改`);
 }
 
 /** 已暫存的修改直接捨棄(= git restore --staged --worktree):不用先取消暫存再捨棄 */
 async function discardStaged(path) {
   const alsoChanged = S.status.unstaged.some((x) => x.path === path);
-  if (!(await confirmDanger(`捨棄 ${path} 的修改？`, `暫存區和檔案都會還原成上一個 commit 的內容${alsoChanged ? '(包括還沒暫存的修改)' : ''}，這個動作無法復原。`, '捨棄修改'))) return;
-  await actFiles([path], async () => { await S.repo.unstage([path]); await S.repo.discard([path]); return true; }, `已捨棄 ${path} 的修改`);
+  if (!S.undo && !(await confirmDanger(`捨棄 ${path} 的修改？`, `暫存區和檔案都會還原成上一個 commit 的內容${alsoChanged ? '(包括還沒暫存的修改)' : ''}，這個動作無法復原。`, '捨棄修改'))) return;
+  await actFiles([path], undoable(`捨棄 ${path} 的修改`, { paths: [path] }, async () => { await S.repo.unstage([path]); await S.repo.discard([path]); return true; }), `已捨棄 ${path} 的修改`);
 }
 
 /** 未追蹤的新檔案:刪掉(git 沒有它的任何紀錄,刪了就找不回來) */
 async function deleteNewFile(path) {
-  if (!(await confirmDanger(`刪除 ${path}？`, '這個檔案還沒有被 git 追蹤，刪除後無法從 git 找回。', '刪除檔案'))) return;
-  await actFiles([path], () => S.fs.remove(path).then(() => true), `已刪除 ${path}`);
+  if (!S.undo && !(await confirmDanger(`刪除 ${path}？`, '這個檔案還沒有被 git 追蹤，刪除後無法從 git 找回。', '刪除檔案'))) return;
+  await actFiles([path], undoable(`刪除 ${path}`, { paths: [path], extra: [path] }, () => S.fs.remove(path).then(() => true)), `已刪除 ${path}`);
 }
 
 async function checkout(target) {
@@ -2143,8 +2207,8 @@ function newBranch(startOid, suggest = '', fromLabel = '') {
 }
 
 async function deleteBranch(name) {
-  if (!(await confirmDanger(`刪除分支 ${name}？`, '只會刪除分支名稱；如果需要，commit 還能從 git reflog 找回。', '刪除分支'))) return;
-  await act(() => S.repo.deleteBranch(name).then(() => true), `已刪除分支 ${name}`);
+  if (!S.undo && !(await confirmDanger(`刪除分支 ${name}？`, '只會刪除分支名稱；如果需要，commit 還能從 git reflog 找回。', '刪除分支'))) return;
+  await act(undoable(`刪除分支 ${name}`, {}, () => S.repo.deleteBranch(name).then(() => true)), `已刪除分支 ${name}`);
 }
 
 async function doCommit() {
@@ -2156,13 +2220,13 @@ async function doCommit() {
     return;
   }
   const all = S.commitAll;
-  await act(async () => {
+  await act(undoable(`Commit「${msg.trim().split('\n')[0]}」`, {}, async () => {
     if (all) await S.repo.stage(all);
     const oid = await S.repo.commit(msg);
     $('commit-msg').value = '';
     autoGrow();
     return oid;
-  }, (oid) => `Commit 完成(${oid.slice(0, 7)})`);
+  }), (oid) => `Commit 完成(${oid.slice(0, 7)})`);
 }
 
 // ------------------------------------------------------------ 設定
@@ -2406,6 +2470,11 @@ $('hunk-next').onclick = () => jumpHunk(1);
 document.addEventListener('keydown', (e) => {
   const typing = ['TEXTAREA', 'INPUT', 'SELECT'].includes(document.activeElement.tagName) || document.querySelector('dialog[open]') || !$('menu').hidden;
   if (e.key === 'Escape' && $('app').classList.contains('focus-diff') && !document.querySelector('dialog[open]')) { setFocus(false); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !typing && S.undo && !$('btn-undo').disabled && $('busy').hidden) {
+    e.preventDefault();
+    undoTo(0);
+    return;
+  }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'r') refresh();
   else if (e.key === 'h') toggleHistory();

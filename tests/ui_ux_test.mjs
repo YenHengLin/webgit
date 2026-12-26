@@ -1,5 +1,5 @@
 // 體驗改善的瀏覽器測試(Node Playwright):本機資料夾模式(WASM 引擎),repo 複製進 OPFS 再從「最近開啟」開。
-// 涵蓋:暫存只重算那幾個檔案、沒暫存時「全部暫存並 Commit」、自己的確認視窗、commit 說明不重複、
+// 涵蓋:暫存只重算那幾個檔案、沒暫存時「全部暫存並 Commit」、復原(取代確認視窗)、commit 說明不重複、
 // 歷史用鍵盤移動、「最近開啟」在最上面且可移除、新檔可刪除、沒有遠端時的同步按鈕、大 diff 顯示全部、窄視窗。
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -128,33 +128,46 @@ try {
   check('一鍵 commit:6 個檔案(含新檔)都進了 commit,工作區乾淨', after.clean && after.msg === '一鍵 commit 全部' && eq(after.files, ['big.txt', 'new1.txt', 'new2.txt', 'src/m2/f2.js', 'src/m3/f3.js', 'src/m4/f4.js']), JSON.stringify(after));
   check('工作區乾淨:按鈕是「沒有要 commit 的修改」而且不能按', (await label()) === '沒有要 commit 的修改' && !(await page.isEnabled('#btn-commit')), await label());
 
-  // ---------- 3. 會丟掉東西的動作:WebGit 自己的確認視窗,按鈕寫出要做的事,預設停在「取消」
-  console.log('== 確認視窗');
+  // ---------- 3. 會丟掉東西的動作:不再先問「確定嗎」,做完提示裡有「復原」;頂端的復原按鈕、Ctrl+Z、操作紀錄
+  console.log('== 復原(取代確認視窗)');
   const pageWrite = async (p, t) => { await page.evaluate(([p, t]) => window.webgit.state.fs.write(p, new TextEncoder().encode(t)), [p, t]); await page.evaluate(() => window.webgit.refresh()); await idle(); };
   const pageRead = (p) => page.evaluate(async (p) => new TextDecoder().decode(await window.webgit.state.fs.read(p)), p);
+  const opDone = async (fn) => { const seq = await page.evaluate(() => window.webgit.state.opSeq || 0); await fn(); await page.waitForFunction((s) => (window.webgit.state.opSeq || 0) > s, seq); await idle(); };
   await pageWrite('src/m5/f5.js', 'garbage\n');
   const discardBtn = () => page.locator('#files li[data-path="src/m5/f5.js"] button.danger');
+  check('上一段的 commit 也記在操作紀錄:復原按鈕寫出要復原什麼', (await page.getAttribute('#btn-undo', 'title')).includes('Commit「一鍵 commit 全部」'), await page.getAttribute('#btn-undo', 'title'));
   await discardBtn().click();
-  await page.waitForSelector('#dlg-op[open]');
-  check('捨棄修改:自己的確認視窗,按鈕寫「捨棄修改」(紅色)', (await page.innerText('#op-title')).includes('src/m5/f5.js') && (await page.innerText('#op-ok')) === '捨棄修改' && (await page.getAttribute('#op-ok', 'class')).includes('danger-btn'), await page.innerText('#op-title'));
-  check('預設停在「取消」:直接按 Enter 不會捨棄', (await page.evaluate(() => document.activeElement.value)) === 'cancel');
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('#dlg-op:not([open])', { state: 'attached' }); await idle();
-  check('按 Enter(取消):修改還在', (await pageRead('src/m5/f5.js')) === 'garbage\n');
-  await discardBtn().click();
-  await page.waitForSelector('#dlg-op[open]');
-  await page.click('#op-ok');
   await page.waitForFunction(() => !document.querySelector('#files li[data-path="src/m5/f5.js"]')); await idle();
-  check('按「捨棄修改」:檔案還原', (await pageRead('src/m5/f5.js')) === 'export const v5 = 5;\n');
+  check('捨棄修改:不跳確認視窗,直接還原', !(await page.isVisible('#dlg-op')) && (await pageRead('src/m5/f5.js')) === 'export const v5 = 5;\n');
+  check('捨棄後:提示裡有「復原」按鈕', (await page.innerText('#toast')).includes('已捨棄') && (await page.locator('#toast .toast-act').innerText()) === '復原');
+  check('頂端的復原按鈕可以按,提示寫出要復原什麼', (await page.isEnabled('#btn-undo')) && (await page.getAttribute('#btn-undo', 'title')).includes('捨棄 src/m5/f5.js 的修改'));
+  await opDone(() => page.click('#toast .toast-act'));
+  check('按提示裡的「復原」:修改回來了', (await pageRead('src/m5/f5.js')) === 'garbage\n' && (await page.locator('#files li[data-path="src/m5/f5.js"]').count()) === 1);
+  await discardBtn().click();
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path="src/m5/f5.js"]')); await idle();
+  await page.locator('#wip-row').focus();
+  await opDone(() => page.keyboard.press('Control+z'));
+  check('Ctrl+Z:修改回來了', (await pageRead('src/m5/f5.js')) === 'garbage\n');
+  await discardBtn().click();
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path="src/m5/f5.js"]')); await idle();
   await page.evaluate(() => window.webgit.state.repo.createBranch('old-idea', window.webgit.state.head.oid));
   await page.evaluate(() => window.webgit.refresh()); await idle();
   await page.locator('#branches li[data-ref="refs/heads/old-idea"]').click({ button: 'right' });
   await page.locator('#menu .menu-item', { hasText: '刪除分支' }).click();
-  await page.waitForSelector('#dlg-op[open]');
-  check('刪除分支:按鈕寫「刪除分支」', (await page.innerText('#op-ok')) === '刪除分支' && (await page.innerText('#op-title')).includes('old-idea'));
-  await page.click('#op-ok');
   await page.waitForFunction(() => !document.querySelector('#branches li[data-ref="refs/heads/old-idea"]')); await idle();
-  check('按「刪除分支」:分支刪掉了', !(await page.evaluate(() => window.webgit.state.refs.some((r) => r.short === 'old-idea'))));
+  check('刪除分支:不跳確認視窗,直接刪掉', !(await page.isVisible('#dlg-op')) && !(await page.evaluate(() => window.webgit.state.refs.some((r) => r.short === 'old-idea'))));
+  await page.click('#btn-undo-list');
+  await page.waitForSelector('#menu:not([hidden])');
+  const rows = await page.locator('#menu .menu-item .menu-label').allInnerTexts();
+  check('操作紀錄:新的在上面,列出做過的動作', rows[0] === '刪除分支 old-idea' && rows[1] === '捨棄 src/m5/f5.js 的修改', JSON.stringify(rows));
+  await opDone(() => page.locator('#menu .menu-item').nth(1).click());
+  check('操作紀錄點第二個「回到這之前」:分支回來、修改也回來', (await page.evaluate(() => window.webgit.state.refs.some((r) => r.short === 'old-idea'))) && (await pageRead('src/m5/f5.js')) === 'garbage\n');
+  check('提示寫出回到哪裡', (await page.innerText('#toast')).includes('復原了 2 個動作'), await page.innerText('#toast'));
+  // 收尾:回到這一段開始前的樣子
+  await discardBtn().click();
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path="src/m5/f5.js"]')); await idle();
+  await page.evaluate(() => window.webgit.state.repo.deleteBranch('old-idea'));
+  await page.evaluate(() => window.webgit.refresh()); await idle();
 
   // ---------- 4. 點 commit:說明只在中間展開一份,左欄只列檔案
   console.log('== commit 說明不重複');
@@ -230,11 +243,12 @@ try {
   const trash = page.locator('#files li[data-path="scratch/tmp.txt"] button[aria-label="刪除這個新檔案"]');
   check('新檔案有「刪除這個新檔案」按鈕', (await trash.count()) === 1);
   await trash.click();
-  await page.waitForSelector('#dlg-op[open]');
-  check('刪除新檔案先確認,按鈕寫「刪除檔案」', (await page.innerText('#op-ok')) === '刪除檔案' && (await page.innerText('#op-body')).includes('還沒有被 git 追蹤'));
-  await page.click('#op-ok');
   await page.waitForFunction(() => !document.querySelector('#files li[data-path="scratch/tmp.txt"]')); await idle();
-  check('按「刪除檔案」:檔案刪掉了', await page.evaluate(async () => !(await window.webgit.state.fs.stat('scratch/tmp.txt'))));
+  check('刪除新檔案:不跳確認視窗,檔案刪掉了', !(await page.isVisible('#dlg-op')) && await page.evaluate(async () => !(await window.webgit.state.fs.stat('scratch/tmp.txt'))));
+  await opDone(() => page.click('#toast .toast-act'));
+  check('刪掉的新檔案可以復原(git 沒有它的紀錄也找得回來)', (await pageRead('scratch/tmp.txt')) === 'tmp\n');
+  await trash.click();
+  await page.waitForFunction(() => !document.querySelector('#files li[data-path="scratch/tmp.txt"]')); await idle();
   await pageWrite('src/m6/f6.js', 'staged edit\n');
   await page.locator('#files li[data-path="src/m6/f6.js"] button[aria-label="暫存"]').click();
   await page.waitForSelector('.fsec.staged li[data-path="src/m6/f6.js"]'); await idle();
@@ -244,9 +258,6 @@ try {
   await page.waitForSelector('.fsec.staged li[data-path="new-staged.txt"]'); await idle();
   check('已暫存的新檔案:只有「取消暫存」(不會誤刪)', eq(await page.$$eval('.fsec.staged li[data-path="new-staged.txt"] button', (bs) => bs.map((b) => b.getAttribute('aria-label'))), ['取消暫存']));
   await page.locator('.fsec.staged li[data-path="src/m6/f6.js"] button.danger').click();
-  await page.waitForSelector('#dlg-op[open]');
-  check('捨棄已暫存的修改:說明連還沒暫存的修改也會還原', (await page.innerText('#op-body')).includes('包括還沒暫存的修改') && (await page.innerText('#op-ok')) === '捨棄修改');
-  await page.click('#op-ok');
   await page.waitForFunction(() => !document.querySelector('#files li[data-path="src/m6/f6.js"]')); await idle();
   check('捨棄後:檔案回到上一個 commit 的內容,兩區都沒有它', (await pageRead('src/m6/f6.js')) === 'export const v6 = 6;\n');
   const st7 = await page.evaluate(async () => { const s = await window.webgit.state.repo.status(); return [s.staged.map((x) => x.path), s.unstaged.map((x) => x.path)]; });
@@ -254,7 +265,6 @@ try {
   await page.locator('.fsec.staged li[data-path="new-staged.txt"] button[aria-label="取消暫存"]').click();
   await page.waitForSelector('.fsec.changes li[data-path="new-staged.txt"]'); await idle();
   await page.locator('#files li[data-path="new-staged.txt"] button[aria-label="刪除這個新檔案"]').click();
-  await page.click('#op-ok');
   await page.waitForFunction(() => !document.querySelector('#files li[data-path]')); await idle();
 
   // ---------- 8. 本機資料夾沒有設定遠端:不顯示 Fetch / Pull / Push;加了遠端就出現
@@ -283,7 +293,6 @@ try {
   await page.click('#mode-split');
   check('切回並排:仍然全部顯示', !(await page.locator('#diff .diff-more').count()));
   await page.locator('#files li[data-path="big.txt"] button.danger').click();
-  await page.click('#op-ok');
   await page.waitForFunction(() => !document.querySelector('#files li[data-path="big.txt"]')); await idle();
 
   // ---------- 10. 窄視窗:頂端的按鈕不換行(窄的時候只顯示圖示,滑鼠移上去和讀螢幕軟體仍有名稱)

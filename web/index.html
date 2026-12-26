@@ -30,6 +30,11 @@
       </span>
     </div>
     <div class="spacer"></div>
+    <!-- 復原:退回上一個動作(Ctrl+Z);▾ 打開操作紀錄,可以一次回到某個動作之前 -->
+    <span id="undo-group" class="undo-group" role="group" aria-label="復原" hidden>
+      <button id="btn-undo" class="ghost undo-btn" aria-label="復原" title="復原上一個動作(Ctrl+Z)"><i data-icon="undo"></i><span>復原</span></button>
+      <button id="btn-undo-list" class="ghost undo-more" aria-label="操作紀錄" aria-haspopup="menu" title="操作紀錄:回到某個動作之前"><i data-icon="chevron"></i></button>
+    </span>
     <div id="busy" class="busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="busy-text"></span></div>
     <button id="btn-refresh" class="ghost" aria-label="重新整理" title="重新掃描檔案(快捷鍵 R)" hidden><i data-icon="refresh"></i><span>重新整理</span></button>
     <button id="btn-settings" class="ghost" aria-label="設定" title="設定"><i data-icon="settings"></i><span>設定</span></button>

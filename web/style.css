@@ -527,3 +527,10 @@ button.danger-btn:hover { filter: brightness(1.08); background: var(--del); }
 .sync-group .sync-more { padding: 3px 5px; border-left: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; }
 .sync-group .sync-btn.pending { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); }
 .sync-group .sync-btn .sync-badge { padding: 0 6px; }
+
+/* 復原 */
+.undo-group { display: inline-flex; }
+.undo-group .undo-btn { border-radius: var(--r-sm) 0 0 var(--r-sm); padding-right: 8px; }
+.undo-group .undo-more { border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 3px 5px; min-width: 24px; }
+.toast .toast-act { margin-left: 4px; align-self: center; flex: none; padding: 2px 10px; min-height: 26px; }
+.menu-item .menu-hint.undo-time { margin-left: auto; }
