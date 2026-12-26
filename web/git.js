@@ -19,6 +19,8 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const ZERO = '0'.repeat(40);
 const GITLINK = 0o160000;
+const PARK = 'refs/webgit/parked/'; // 切換分支時留在原本分支上的修改
+const PARK_MAX_FILES = 1000, PARK_MAX_BYTES = 20 * 1048576; // 新檔案超過這些就不跟著留下(照 git 的做法留在原地)
 const WALK_PARALLEL = 16; // 掃描工作目錄時同時讀幾個資料夾
 /** 掃描次數(測試用:確認重新整理時真的只看變動的檔案) */
 export const stats = { fullWalks: 0, partialWalks: 0 };
@@ -1388,10 +1390,17 @@ export class Repo {
     if (await this.opState()) throw new GitError('有進行到一半的操作,不能 stash');
     const st = await this.status();
     if (st.conflicts.length) throw new GitError('還有衝突沒解決,不能 stash');
-    const head = st.head;
-    if (!head.oid) throw new GitError('還沒有任何 commit,不能 stash');
+    if (!st.head.oid) throw new GitError('還沒有任何 commit,不能 stash');
     const untracked = includeUntracked ? st.untracked.filter((p) => !p.endsWith('/')) : [];
     if (!st.staged.length && !st.unstaged.length && !untracked.length) throw new GitError(st.untracked.length ? '只有未追蹤的新檔案；要一起收起來，請勾選「包含未追蹤的新檔案」' : '沒有可以 stash 的修改');
+    const { oid, msg } = await this._stashCommit(st, message, untracked);
+    await this.updateRef('refs/stash', oid, await this.resolve('refs/stash'), msg);
+    return oid;
+  }
+
+  /** 建 stash commit(格式和 git stash 相同),並讓工作目錄回到乾淨狀態;不動 refs/stash。回傳 {oid, msg} */
+  async _stashCommit(st, message, untracked) {
+    const head = st.head;
     const hc = await this.readCommit(head.oid);
     const where = head.detached ? '(no branch)' : head.branch;
     const desc = `${where}: ${head.oid.slice(0, 7)} ${hc.message.split('\n')[0]}`;
@@ -1420,10 +1429,9 @@ export class Repo {
     }
     const msg = message.trim() ? `On ${where}: ${message.trim()}` : `WIP on ${desc}`;
     const oid = await this._writeCommit(await this.writeTreeFromIndex([...w.values()]), parents, msg);
-    await this.updateRef('refs/stash', oid, await this.resolve('refs/stash'), msg);
     await this._resetTo(head.oid, { all: true });
     for (const p of untracked) await this.fs.remove(p);
-    return oid;
+    return { oid, msg };
   }
 
   /**
@@ -1434,7 +1442,14 @@ export class Repo {
     const s = (await this.stashList())[index];
     if (!s) throw new GitError(`找不到 stash@{${index}}`);
     const st = await this._checkClean('套用 stash');
-    const w = await this.readCommit(s.oid);
+    const conflicts = await this._applyStash(st, s.oid);
+    if (pop && !conflicts.length) await this.stashDrop(index);
+    return { conflicts };
+  }
+
+  /** 把 stash commit 合併進目前的工作目錄(git stash apply 的做法),回傳衝突的檔案 */
+  async _applyStash(st, oid) {
+    const w = await this.readCommit(oid);
     const base = await this.readCommit(w.parents[0]);
     const cur = await this.readCommit(st.head.oid);
     const r = await this.mergeTrees(base.tree, cur.tree, w.tree, { ours: 'Updated upstream', theirs: 'Stashed changes', base: 'Stash base' });
@@ -1457,8 +1472,7 @@ export class Repo {
     }
     await this.writeIndex(entries);
     for (const [p, f] of ufiles) await this.writeWorkFile(p, f.oid, f.mode);
-    if (pop && !r.conflicts.size) await this.stashDrop(index);
-    return { conflicts: [...r.conflicts.keys()].sort() };
+    return [...r.conflicts.keys()].sort();
   }
 
   /** 刪掉一個 stash(reflog 刪一行,refs/stash 指向剩下最新的) */
@@ -1492,22 +1506,129 @@ export class Repo {
   async deleteBranch(name) {
     const head = await this.head();
     if (head.branch === name && !head.detached) throw new GitError('不能刪除目前所在的分支');
-    const ref = `refs/heads/${name}`;
+    if (!(await this._deleteRef(`refs/heads/${name}`))) throw new GitError(`分支 ${name} 不存在`);
+  }
+
+  /** 刪掉一個 ref(loose 檔、packed-refs 裡的那一行、reflog);不存在回傳 false */
+  async _deleteRef(ref) {
     const loose = await this.fs.stat(`.git/${ref}`);
     if (loose) await this.fs.remove(`.git/${ref}`);
     const txt = await this.readText('.git/packed-refs');
+    let packed = false;
     if (txt && txt.includes(' ' + ref)) {
       const lines = txt.split('\n');
       const out = [];
       for (let i = 0; i < lines.length; i++) {
-        if (lines[i].endsWith(' ' + ref)) { if (lines[i + 1]?.startsWith('^')) i++; continue; }
+        if (lines[i].endsWith(' ' + ref)) { packed = true; if (lines[i + 1]?.startsWith('^')) i++; continue; }
         out.push(lines[i]);
       }
       this._packed = null;
-      await this.fs.write('.git/packed-refs', enc.encode(out.join('\n')));
-    } else if (!loose) throw new GitError(`分支 ${name} 不存在`);
+      if (packed) await this.fs.write('.git/packed-refs', enc.encode(out.join('\n')));
+    }
     const log = `.git/logs/${ref}`;
     if (await this.fs.stat(log)) await this.fs.remove(log);
+    return !!loose || packed;
+  }
+
+  // ------------------------------------------------------------ 有修改也能切分支
+  /**
+   * 切換分支;有還沒 commit 的修改時,修改留在原本的分支上(存成 stash 格式的 commit,
+   * 放在 refs/webgit/parked/<分支>,不會出現在 stash 清單),切回來時自動放回。
+   * 回傳 {parked:{branch, count}|null, restored:{count, conflicts}|null}
+   */
+  async switchBranch(target) {
+    const op = await this.opState();
+    if (op) throw new GitError(`${OP_NAME[op.kind] || '其他操作'}還沒完成,請先完成或中止再切換分支`);
+    const st = await this.status();
+    if (st.conflicts.length) throw new GitError('還有衝突沒解決,不能切換分支');
+    const from = st.head;
+    const tracked = st.staged.length + st.unstaged.length;
+    // 新檔案也跟著留在原本的分支;太多或太大(多半是忘了加進 .gitignore 的產出檔)就照 git 的做法留在原地
+    let untracked = st.untracked.filter((p) => !p.endsWith('/'));
+    let size = 0;
+    for (const p of untracked) { size += (await this.fs.stat(p))?.size || 0; if (size > PARK_MAX_BYTES) break; }
+    if (untracked.length > PARK_MAX_FILES || size > PARK_MAX_BYTES) untracked = [];
+    let parked = null;
+    if (tracked || untracked.length) {
+      if (from.detached || !from.oid) throw new GitError('有未提交的變更,請先 commit 或還原後再切換');
+      const paths = new Set([...st.staged.map((x) => x.path), ...st.unstaged.map((x) => x.path), ...untracked]);
+      const { oid } = await this._stashCommit(st, `WebGit 切換分支時留下的 ${paths.size} 個修改`, untracked);
+      const ref = `${PARK}${from.branch}`;
+      const old = await this.resolve(ref);
+      if (old) await this._deleteRef(ref); // 理論上不會有(切回來時就放回了);保險起見蓋掉前先收進 stash 清單
+      if (old) await this.updateRef('refs/stash', old, await this.resolve('refs/stash'), `On ${from.branch}: WebGit 留下的修改(舊)`);
+      await this.updateRef(ref, oid, null, 'webgit: park');
+      parked = { branch: from.branch, count: paths.size };
+    }
+    try {
+      await this.checkout(target);
+    } catch (e) {
+      if (parked) await this.unpark(parked.branch); // 切不過去:修改放回原處
+      throw e;
+    }
+    const isBranch = !!(await this.resolve(`refs/heads/${target}`));
+    const restored = isBranch ? await this.unpark(target) : null;
+    return { parked, restored };
+  }
+
+  /** 各分支留下的修改:Map(分支 → {oid, count}) */
+  async parkedList() {
+    const out = new Map();
+    const add = async (ref, oid) => {
+      let count = 0;
+      try { count = +((await this.readCommit(oid)).message.match(/留下的 (\d+) 個修改/)?.[1] || 0); } catch { return; }
+      out.set(ref.slice(PARK.length), { oid, count });
+    };
+    for (const [name, v] of await this.packedRefs()) if (name.startsWith(PARK)) await add(name, v.oid);
+    const walk = async (dir) => {
+      for (const e of await this.fs.list(`.git/${dir}`)) {
+        const p = `${dir}/${e.name}`;
+        if (e.kind === 'dir') await walk(p);
+        else { const t = ((await this.readText(`.git/${p}`)) || '').trim(); if (/^[0-9a-f]{40}$/.test(t)) await add(p, t); }
+      }
+    };
+    await walk(PARK.slice(0, -1));
+    return out;
+  }
+
+  /**
+   * 把 branch 留下的修改放到目前的工作目錄(切回分支時、或「改成帶過去」)。
+   * 分支沒動過:暫存區和檔案放回一模一樣的樣子;分支動過了(例如 pull 過):像套用 stash 一樣合併進來。
+   * 回傳 {count, conflicts} 或 null(沒有留下的修改)
+   */
+  async unpark(branch) {
+    const ref = `${PARK}${branch}`;
+    const oid = await this.resolve(ref);
+    if (!oid) return null;
+    const count = (await this.parkedList()).get(branch)?.count || 0;
+    const st = await this.status();
+    if (st.staged.length || st.unstaged.length || st.conflicts.length) throw new GitError('現在的分支上也有還沒 commit 的修改,先 commit 或 stash 再帶過來');
+    const w = await this.readCommit(oid);
+    let conflicts = [];
+    if (w.parents[0] === st.head.oid) await this._restoreParked(st, w);
+    else conflicts = await this._applyStash(st, oid);
+    await this._deleteRef(ref);
+    // 有衝突:內容還在 stash 清單裡,解完衝突前不會弄丟
+    if (conflicts.length) await this.updateRef('refs/stash', oid, await this.resolve('refs/stash'), `On ${branch}: WebGit 留下的修改`);
+    return { count, conflicts };
+  }
+
+  /** 分支還在同一個 commit:檔案 = W(+ 新檔案 U),暫存區 = I,和留下時一模一樣 */
+  async _restoreParked(st, w) {
+    const from = await this.flattenTree((await this.readCommit(st.head.oid)).tree);
+    const wt = await this.flattenTree(w.tree);
+    const it = await this.flattenTree((await this.readCommit(w.parents[1])).tree);
+    const ut = w.parents[2] ? await this.flattenTree((await this.readCommit(w.parents[2])).tree) : new Map();
+    await this._applyResult(st, from, wt);
+    const written = new Map((await this.readIndex()).entries.map((e) => [e.path, e]));
+    const zero = { size: 0, mtimeS: 0, mtimeNs: 0 }; // stat 對不上,status 才會重新比對內容(暫存區和檔案不同的檔案)
+    const entries = [];
+    for (const [p, f] of it) {
+      const e = written.get(p);
+      entries.push(e && e.oid === f.oid ? e : { ...(await this.indexEntryFor(p, f.oid, parseInt(f.mode, 8))), ...zero });
+    }
+    await this.writeIndex(entries);
+    for (const [p, f] of ut) await this.writeWorkFile(p, f.oid, f.mode);
   }
 
   /**

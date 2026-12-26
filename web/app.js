@@ -415,6 +415,7 @@ async function refresh() {
     S.status = await repo.status();
     S.sync = (repo.syncInfo ? repo : S.syncRepo) ? await (repo.syncInfo ? repo : S.syncRepo).syncInfo().catch(() => null) : null; // SSH 遠端(CliRepo),或本機資料夾已設定好同步路徑
     S.stashes = await repo.stashList();
+    S.parked = repo.parkedList ? await repo.parkedList() : new Map(); // 切換分支時留在各分支上的修改
     // 第一次打開:有變更就看「未提交的變更」,否則看目前所在的 commit
     if (!S.view) {
       S.view = (wipCount() || S.op || !S.head.oid) ? { kind: 'wip' } : { kind: 'commit', oid: S.head.oid };
@@ -598,6 +599,12 @@ function toggleShown(name) {
   setFilter([...set]);
 }
 
+/** 切換分支時留在這個分支上的修改:「N 個修改」,切回來會自動放回 */
+function parkedTag(r, isCur) {
+  const p = r.type === 'branch' && !isCur && S.parked?.get(r.short);
+  return p ? h('span', { class: 'parked', title: `切換分支時留在 ${r.short} 上的修改，切回 ${r.short} 會自動放回` }, `${p.count} 個修改`) : null;
+}
+
 function renderRefs() {
   const cur = S.head.detached ? null : S.head.branch;
   const active = shownRefs();
@@ -620,7 +627,7 @@ function renderRefs() {
       title: `${r.short}(${r.oid.slice(0, 7)})\n點一下：只看它的 commit\n勾選框或 Ctrl+點：和其他分支一起看${r.type === 'branch' && !isCur ? '\n點兩下：切換到這個分支' : ''}\n右鍵：合併、rebase、開分支…`,
       ondblclick: () => { closeMenu(); if (r.type === 'branch' && !isCur) checkout(r.short); },
     }, box, h('span', { class: 'ref-icon' }, icon(iconName)), h('span', { class: 'name' }, r.short),
-    isCur && h('span', { class: 'here' }, '目前'), more);
+    isCur && h('span', { class: 'here' }, '目前'), parkedTag(r, isCur), more);
     li.addEventListener('contextmenu', (e) => { e.preventDefault(); refMenu(r, { x: e.clientX, y: e.clientY }); });
     li.addEventListener('keydown', (e) => {
       if (e.target === li && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); refMenu(r, anchorOf(li)); }
@@ -2166,9 +2173,35 @@ async function deleteNewFile(path) {
   await actFiles([path], undoable(`刪除 ${path}`, { paths: [path], extra: [path] }, () => S.fs.remove(path).then(() => true)), `已刪除 ${path}`);
 }
 
+/**
+ * 切換分支。本機資料夾:有還沒 commit 的修改也能切,修改留在原本的分支上(分支旁標「N 個修改」),
+ * 切回來自動放回;提示裡的「改成帶過去」把修改帶到新的分支。SSH 遠端照舊要先 commit 或還原。
+ */
 async function checkout(target) {
   const name = target.length === 40 ? target.slice(0, 7) : target;
-  await act(async () => { await S.repo.checkout(target); return true; }, `已切換到 ${name}`);
+  if (!S.repo.switchBranch) { await act(async () => { await S.repo.checkout(target); return true; }, `已切換到 ${name}`); return; }
+  const r = await busy('切換中…', () => S.repo.switchBranch(target));
+  if (r) {
+    const parts = [`已切換到 ${name}`];
+    if (r.parked) parts.push(`${r.parked.branch} 的 ${r.parked.count} 個修改留在 ${r.parked.branch} 上，切回去會自動放回`);
+    const bad = r.restored?.conflicts.length;
+    if (r.restored) parts.push(bad ? `放回上次留在這裡的修改時有 ${bad} 個檔案衝突，請在變更區處理(內容也存了一份在 Stash)` : `放回了上次留在這裡的 ${r.restored.count} 個修改`);
+    toast(parts.join('。'), bad ? 'err' : 'ok', r.parked && !r.restored ? { label: '改成帶過去', run: () => bringParked(r.parked.branch, name) } : null);
+    S.view = null;
+    S.sel = null;
+  }
+  await refresh();
+  S.opSeq = (S.opSeq || 0) + 1;
+}
+
+/** 把 branch 上留著的修改帶到目前的分支 */
+async function bringParked(branch, here) {
+  const r = await busy('帶過來…', () => S.repo.unpark(branch));
+  if (r) toast(r.conflicts.length ? `帶過來時有 ${r.conflicts.length} 個檔案衝突，請在變更區處理(內容也存了一份在 Stash)` : `已把 ${r.count} 個修改帶到 ${here}`, r.conflicts.length ? 'err' : 'ok');
+  S.view = null;
+  S.sel = null;
+  await refresh();
+  S.opSeq = (S.opSeq || 0) + 1;
 }
 
 /** 頁內的建立分支對話框(取代瀏覽器的 prompt,可即時檢查名稱) */
@@ -2194,9 +2227,14 @@ function newBranch(startOid, suggest = '', fromLabel = '') {
     if (dlg.returnValue !== 'ok') return;
     const name = input.value.trim();
     const go = $('branch-switch').checked;
+    const here = S.head.oid;
     await act(async () => {
       await S.repo.createBranch(name, startOid);
-      if (go) await S.repo.checkout(name);
+      if (!go) return true;
+      if (!S.repo.switchBranch) { await S.repo.checkout(name); return true; }
+      // 從目前位置開新分支並切過去:修改一起帶過去(= git switch -c)
+      const r = await S.repo.switchBranch(name);
+      if (r.parked && (!startOid || startOid === here)) await S.repo.unpark(r.parked.branch);
       return true;
     }, go ? `已建立並切換到 ${name}` : `已建立分支 ${name}`);
   };

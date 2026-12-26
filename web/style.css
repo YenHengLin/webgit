@@ -534,3 +534,4 @@ button.danger-btn:hover { filter: brightness(1.08); background: var(--del); }
 .undo-group .undo-more { border-radius: 0 var(--r-sm) var(--r-sm) 0; padding: 3px 5px; min-width: 24px; }
 .toast .toast-act { margin-left: 4px; align-self: center; flex: none; padding: 2px 10px; min-height: 26px; }
 .menu-item .menu-hint.undo-time { margin-left: auto; }
+.reflist li .parked { font-family: var(--sans); font-size: 12px; font-weight: 500; color: var(--mod); white-space: nowrap; }

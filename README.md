@@ -48,6 +48,7 @@ SSH mode needs `serve.py`.
 - **Commit**(Ctrl+Enter),作者可在設定裡指定
 - **隨時復原**:commit、捨棄修改、刪新檔案、刪分支、刪 stash、合併、rebase、cherry-pick、revert 做完都能按「復原」或 Ctrl+Z 退回;▾ 打開操作紀錄,可以一次回到某個動作之前。做之前先把分支位置、暫存區、會被丟掉的檔案內容備份在 `.git/webgit`,重新整理頁面也還在。已經推到遠端的 commit 不直接拿掉,改成新增一個抵銷它的 commit(本機資料夾;SSH 遠端這一版還沒有)
 - **分支**:點一下只看那個分支,勾選多個一起看;右鍵跳出選單 → 切換、**合併**、**rebase**、開分支、刪除
+- **改到一半也能切分支**:還沒 commit 的修改留在原本的分支上(分支旁標「N 個修改」),切回來自動放回;提示裡的「改成帶過去」把修改帶到新的分支
 - **歷史**:含分支線圖;搜尋框打字篩選已載入的 commit,按 Enter **搜尋整個歷史**(結果邊找邊出現、捲到底自動載入;訊息 / 作者名字與 email / hash 開頭,可停止,結果和 `git log -i -F --grep` / `--author` 相同;20,000 個 commit 瀏覽器約 0.2 秒搜完);點 commit 往下展開完整說明,可 **cherry-pick**、**revert**、開分支、checkout
 - **Stash**:把修改先收起來(可含新檔案),之後套用 / 套用並刪除
 - **解衝突**:合併、rebase、cherry-pick 遇到衝突時逐處選擇要哪一邊,可繼續 / 略過 / 放棄
@@ -100,6 +101,7 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
        ssh_password_test.py 真的 ssh 到 WSL 的 sshd:密碼登入、自動設定金鑰、只收金鑰的主機
        search_fixture.mjs / ui_search_test.mjs / bench_search.mjs  搜尋整個歷史:fast-import 建大量 commit,和 git log 比對、計時
        status_partial.mjs  暫存後只重算幾個檔案的 status,要和完整掃描逐項相同(WASM 與 SSH 遠端共用)
+       switch_test.mjs     有修改也能切分支:切回來一模一樣、改成帶過去、來回 10 次不丟修改
        undo_test.mjs       復原:每種動作做完再復原,分支、暫存區、stash、檔案都和做之前一樣
        ui_ux_test.mjs      體驗改善:只重算暫存的檔案、全部暫存並 Commit、復原、鍵盤移動、最近開啟、大 diff、窄視窗
        ui_design_test.mjs  視覺品質:文字對比、字級、點擊目標大小(深色、淺色主題)
@@ -125,10 +127,11 @@ node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
 | `run.mjs [既有 repo...]` | WASM 引擎逐項和 git CLI 比對(既有 repo 只做唯讀比對) |
 | `remote_git.mjs` / `remote_sync.mjs` | SSH 遠端模式;fetch / pull / push |
 | `undo_test.mjs` | 復原:commit、捨棄、刪新檔案、刪分支、刪 stash、合併(含衝突)、rebase(含衝突)、cherry-pick、revert 各做一次再復原,用 git CLI 比對分支、暫存區、stash、檔案和做之前一模一樣;已推送的 commit 改成新增抵銷的 commit、別的程式改過時不復原 |
+| `switch_test.mjs` | 有修改也能切分支:已暫存、暫存後又改、刪除、新檔案留在原本的分支,切回來暫存區和檔案一模一樣;改成帶過去;來回切換 10 次修改都不丟;分支動過時合併放回;切不過去時放回原處 |
 | `local_sync.mjs` | 本機資料夾模式的 fetch / pull / push(路徑含空白、中文、單引號) |
 | `run_timeout.py` | serve.py 指令逾時後能重連 |
 | `ui_test.py`、`ui_ssh_test.py`、`ui_sync_test.mjs`、`ui_localsync_test.mjs`、`ui_logmore_test.mjs`、`ui_recent_test.mjs`、`ui_search_test.mjs`、`ui_ux_test.mjs`、`ui_bigrepo_test.mjs` | Playwright 實際點畫面(`ui_bigrepo_test`:分支很多、pack 很大、選到子資料夾;`ui_recent_test`:同名資料夾的「最近開過」;`ui_search_test`:20,000 個 commit 的搜尋整個歷史、停止、清空;`ui_ux_test`:暫存只重算那幾個檔案、復原(提示裡的按鈕、Ctrl+Z、操作紀錄)、歷史用鍵盤移動等體驗改善) |
-| `ui_design_test.mjs [--report]` | 視覺品質:深色、淺色兩種主題的 7 個畫面,量每段看得到的文字和底色的對比(WCAG AA)、字級(不小於 12px)、按鈕和勾選框大小(至少 24×24);`--report` 只印數字 |
+| `ui_design_test.mjs [--report]` | 視覺品質:深色、淺色兩種主題的 8 個畫面,量每段看得到的文字和底色的對比(WCAG AA)、字級(不小於 12px)、按鈕和勾選框大小(至少 24×24);`--report` 只印數字 |
 | `bench_search.mjs [N] [--remote]` | 不在 npm test 裡:量搜尋整個歷史的時間(預設 20,000 個 commit) |
 | `ssh_password_test.py` | 真的 ssh 到 WSL 的 sshd(需要 openssh-server,會建立測試帳號 wgtest) |
 

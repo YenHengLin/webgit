@@ -410,6 +410,29 @@ try {
   const w2 = await walks();
   check('按「重新整理」:整個重新掃描(萬一漏了通知)', w2.fullWalks === w1.fullWalks + 1, JSON.stringify([w1, w2]));
 
+  // ---------- 14. 有修改也能直接切分支:修改留在原本的分支上,切回來自動放回;「改成帶過去」
+  console.log('== 有修改也能切分支');
+  const opDone2 = async (fn) => { const seq = await page.evaluate(() => window.webgit.state.opSeq || 0); await fn(); await page.waitForFunction((s) => (window.webgit.state.opSeq || 0) > s, seq); await idle(); };
+  const cur = () => page.evaluate(() => window.webgit.state.head.branch);
+  const branchLi = (n) => page.locator(`#branches li[data-ref="refs/heads/${n}"]`);
+  const home = await cur(); // 前面幾段切過分支,不一定在 main
+  await page.evaluate(() => window.webgit.state.repo.createBranch('side', window.webgit.state.head.oid));
+  await page.evaluate(() => window.webgit.refresh()); await idle();
+  await opDone2(() => branchLi('side').dblclick());
+  check('有修改時雙擊別的分支:直接切過去,不跳「請先 commit」', (await cur()) === 'side' && !(await page.innerText('#toast')).includes('請先'), await page.innerText('#toast'));
+  check('切過去後變更區是乾淨的(修改留在 main)', (await page.locator('#files li[data-path="src/m7/f7.js"]').count()) === 0);
+  check('main 旁邊標著「1 個修改」', (await branchLi(home).locator('.parked').innerText()) === '1 個修改');
+  check('提示說明修改留在哪,並有「改成帶過去」', (await page.innerText('#toast')).includes(`留在 ${home} 上`) && (await page.locator('#toast .toast-act').innerText()) === '改成帶過去', await page.innerText('#toast'));
+  await opDone2(() => branchLi(home).dblclick());
+  check('雙擊切回 main:修改自動放回', (await cur()) === home && (await pageRead('src/m7/f7.js')).includes('edited outside') && (await branchLi(home).locator('.parked').count()) === 0);
+  await opDone2(() => branchLi('side').dblclick());
+  await opDone2(() => page.click('#toast .toast-act'));
+  check('按「改成帶過去」:修改到了 side 上', (await cur()) === 'side' && (await page.locator('#files li[data-path="src/m7/f7.js"]').count()) === 1 && (await branchLi(home).locator('.parked').count()) === 0);
+  // 收尾:修改帶回 main
+  await opDone2(() => branchLi(home).dblclick());
+  await opDone2(() => page.click('#toast .toast-act'));
+  check('再帶回 main:修改回到 main,side 上不留東西', (await cur()) === home && (await pageRead('src/m7/f7.js')).includes('edited outside') && (await branchLi('side').locator('.parked').count()) === 0);
+
   check('沒有頁面錯誤、沒有瀏覽器內建的對話框', errors.length === 0, errors.join('\n'));
 } finally {
   await browser.close();

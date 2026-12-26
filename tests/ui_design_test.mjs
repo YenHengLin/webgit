@@ -2,7 +2,7 @@
 //   1. 文字對比:每段文字和它實際的底色(往上疊半透明背景、乘上 opacity)比,WCAG AA:一般字 ≥ 4.5、大字 ≥ 3。
 //   2. 字級:沒有小於 12px 的字。
 //   3. 點擊目標:按鈕、勾選框、選單項目至少 24×24(WCAG 2.2 AA 2.5.8);拖曳分隔線、文字中的連結除外。
-// 深色、淺色兩種主題,畫面:歡迎頁、變更 + diff、做完動作(復原提示)、操作紀錄、展開的 commit、右鍵選單、設定視窗。截圖存到 tests/screenshots/design-*.png。
+// 深色、淺色兩種主題,畫面:歡迎頁、變更 + diff、做完動作(復原提示)、操作紀錄、展開的 commit、右鍵選單、設定視窗、有修改時切換分支。截圖存到 tests/screenshots/design-*.png。
 // 用法: node tests/ui_design_test.mjs [--report]   --report 只印數字不判定(改版前後對比用)
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -174,6 +174,13 @@ try {
     await page.waitForSelector('#dlg-settings[open]');
     await measure('settings', '#dlg-settings'); // 對話框開著時後面的畫面變暗、不能操作,只量對話框
     await page.keyboard.press('Escape');
+
+    // 有修改時切到別的分支:提示裡有「改成帶過去」,main 旁邊標著「N 個修改」
+    await page.waitForSelector('#dlg-settings:not([open])', { state: 'attached' });
+    await page.locator('#branches li[data-ref="refs/heads/feature/search"]').dblclick();
+    await page.waitForSelector('#branches li[data-ref="refs/heads/main"] .parked');
+    await idle();
+    await measure('switch');
     check(`${theme}:沒有頁面錯誤`, !errors.length, errors.join('\n'));
     await page.close();
   }
