@@ -158,6 +158,21 @@ try {
     await page.locator('#files li[data-path="src/app.js"]').click(); await idle();
     await measure('changes');
 
+    // 逐行還原:還原一行(劃掉、上面寫「已還原 1 行」),再選兩行(底下出現「已選 2 行」的工具列,還原和恢復都有)
+    {
+      const rows = page.locator('#diff tr.lr');
+      await rows.first().hover();
+      await rows.first().locator('.lr-btn').click();
+      await page.waitForSelector('#diff tr.lr.rv'); await idle();
+      await page.locator('#diff tr.lr').nth(0).locator('td.n').first().click();
+      await page.locator('#diff tr.lr').nth(1).locator('td.n').first().click({ modifiers: ['Shift'] });
+      await page.locator('#diff tr.lr').nth(1).hover();
+      await page.waitForSelector('.lr-bar:not([hidden])');
+      await measure('linerev');
+      await page.click('#btn-undo');
+      await page.waitForFunction(() => !document.querySelector('#diff tr.lr.rv')); await idle();
+    }
+
     // 做了一個動作:提示裡有「復原」,頂端的復原按鈕可以按;▾ 打開操作紀錄
     await page.locator('#files li[data-path="src/app.js"] button.danger').click();
     await page.waitForSelector('#toast .toast-act');

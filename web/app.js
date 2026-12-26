@@ -6,6 +6,7 @@ import { CliRepo } from './gitcli.js';
 import { openLocalSyncer } from './localsync.js';
 import { parseConflicts, applyChoices, resolveBlock, hasMarkers } from './conflict.js';
 import { UndoLog } from './undo.js';
+import { rebuild } from './linerev.js';
 
 const $ = (id) => document.getElementById(id);
 const h = (tag, attrs = {}, ...kids) => {
@@ -29,6 +30,7 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   minus: '<path d="M5 12h14"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
   switch: '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   tag: '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
@@ -140,6 +142,7 @@ async function openWithFs(fs, name, recent = null) {
     // SSH 遠端:由遠端的 git 指令計算;本機資料夾:WASM 引擎直接讀 .git
     const repo = fs.cli ? await CliRepo.open(fs) : await Repo.open(fs, core, { autocrlf: st.autocrlf, extraIgnore: st.ignore });
     if (st.name || st.email) repo.author = { name: st.name || repo.identity().name, email: st.email || repo.identity().email };
+    lineRv.clear();
     Object.assign(S, { repo, fs, name, undo: fs.cli ? null : new UndoLog(repo), undoFresh: false, recentId: recent?.id || null, syncRepo: null, bridge: false, view: null, filter: null, sel: null, diffKey: null, lastHead: undefined, status: null, stashes: [], logKey: null });
     $('welcome').hidden = true;
     $('app').hidden = false;
@@ -993,7 +996,8 @@ async function renderSelection() {
   placeDetail();
   // 保留原本選的檔案;它換區了(例如剛暫存)就跟過去;都不在才選第一個
   const has = (a, p) => files.some((f) => f.area === a && f.path === p);
-  if (!S.sel || !has(S.sel.area, S.sel.path)) {
+  // 逐行還原到和舊版一樣的檔案不在清單裡了,但 diff 留著(可以再恢復)
+  if (!S.sel || !(has(S.sel.area, S.sel.path) || (S.view.kind === 'wip' && lineRv.has(rvKey(S.sel.area, S.sel.path))))) {
     const moved = S.sel && files.find((f) => f.path === S.sel.path);
     S.sel = moved ? { area: moved.area, path: moved.path } : files[0] ? { area: files[0].area, path: files[0].path } : null;
   }
@@ -1091,12 +1095,31 @@ function textCell(text, parts, cls) {
   return h('td', { class: 't' }, parts[0], h('mark', { class: cls }, parts[1]), parts[2]);
 }
 
-function renderUnified(hk) {
-  const tb = h('table', { class: 'unified' }, h('colgroup', {}, h('col', { class: 'c-n' }), h('col', { class: 'c-n' }), h('col', { class: 'c-sign' }), h('col')));
+/** 這一行的代號(逐行還原用):刪除的行 'o' + 舊行號,新增的行 'n' + 新行號 */
+const lineId = (ln) => (ln[0] === '-' ? 'o' + ln[2] : ln[0] === '+' ? 'n' + ln[3] : null);
+
+/** 可以逐行還原時,每一行最前面的按鈕格;ids = 這一列包含的行(並排時一列可能有刪除和新增各一行) */
+function actCell(f, ids) {
+  if (!f.rv) return null;
+  if (!ids.length) return h('td', { class: 'act' });
+  const done = ids.every((id) => f.rv.set.has(id));
+  const tip = done ? '恢復成新的(Shift 點選或拖曳行號可以選好幾行)' : '還原成舊的(Shift 點選或拖曳行號可以選好幾行)';
+  return h('td', { class: 'act' }, h('button', { class: 'lr-btn', type: 'button', 'aria-label': done ? '恢復這一行' : '還原這一行', title: tip }, icon(done ? 'redo' : 'undo')));
+}
+/** 一列的屬性:可以還原的列標上它包含的行,已經還原的加 rv */
+function rowAttrs(f, cls, ids) {
+  if (!f.rv || !ids.length) return { class: cls };
+  const done = ids.every((id) => f.rv.set.has(id));
+  return { class: `${cls} lr${done ? ' rv' : ''}`, 'data-ids': ids.join(' ') };
+}
+
+function renderUnified(hk, f) {
+  const tb = h('table', { class: 'unified' }, h('colgroup', {}, f.rv && h('col', { class: 'c-act' }), h('col', { class: 'c-n' }), h('col', { class: 'c-n' }), h('col', { class: 'c-sign' }), h('col')));
   const row = (ln, parts) => {
     const [tag, text, o, n] = ln;
     const cls = tag === '+' ? 'a' : tag === '-' ? 'd' : 'c';
-    return h('tr', { class: cls }, h('td', { class: 'n' }, o ?? ''), h('td', { class: 'n' }, n ?? ''),
+    const ids = tag === ' ' ? [] : [lineId(ln)];
+    return h('tr', rowAttrs(f, cls, ids), actCell(f, ids), h('td', { class: 'n' }, o ?? ''), h('td', { class: 'n' }, n ?? ''),
       h('td', { class: 'sign' }, tag === ' ' ? '' : tag === '-' ? '−' : '+'), textCell(text, parts, tag === '+' ? 'add' : 'del'));
   };
   for (const b of diffBlocks(hk.lines)) {
@@ -1108,25 +1131,26 @@ function renderUnified(hk) {
   return tb;
 }
 
-function renderSplit(hk) {
-  const tb = h('table', { class: 'split' }, h('colgroup', {}, h('col', { class: 'c-n' }), h('col', { class: 'c-half' }), h('col', { class: 'c-n' }), h('col', { class: 'c-half' })));
+function renderSplit(hk, f) {
+  const tb = h('table', { class: 'split' }, h('colgroup', {}, f.rv && h('col', { class: 'c-act' }), h('col', { class: 'c-n' }), h('col', { class: 'c-half' }), h('col', { class: 'c-n' }), h('col', { class: 'c-half' })));
   const side = (ln, parts, kind) => ln
-    ? [h('td', { class: `n ${kind}` }, kind === 'd' ? ln[2] : kind === 'a' ? ln[3] : ln[2]), textCell(ln[1], parts, kind === 'a' ? 'add' : 'del')]
+    ? [h('td', { class: `n ${kind}` }, kind === 'd' ? ln[2] : ln[3]), textCell(ln[1], parts, kind === 'a' ? 'add' : 'del')]
     : [h('td', { class: 'n none' }), h('td', { class: 't none' })];
   for (const b of diffBlocks(hk.lines)) {
     if (b.ctx) {
       const [, text, o, n] = b.ctx;
-      tb.append(h('tr', { class: 'c' }, h('td', { class: 'n' }, o), h('td', { class: 't' }, text), h('td', { class: 'n' }, n), h('td', { class: 't' }, text)));
+      tb.append(h('tr', { class: 'c' }, f.rv && h('td', { class: 'act' }), h('td', { class: 'n' }, o), h('td', { class: 't' }, text), h('td', { class: 'n' }, n), h('td', { class: 't' }, text)));
       continue;
     }
     const rows = Math.max(b.dels.length, b.adds.length);
     for (let i = 0; i < rows; i++) {
       const dl = b.dels[i], al = b.adds[i];
       const parts = dl && al ? inlineParts(dl[1], al[1]) : null;
-      const tr = h('tr', { class: 'x' }, side(dl, parts?.[0], 'd'), side(al, parts?.[1], 'a'));
-      tr.firstChild.classList.toggle('d', !!dl); tr.children[1].classList.toggle('d', !!dl);
-      tr.children[2].classList.toggle('a', !!al); tr.children[3].classList.toggle('a', !!al);
-      tb.append(tr);
+      const ids = [dl && lineId(dl), al && lineId(al)].filter(Boolean); // 並排時同一列的舊行和新行一起還原
+      const cells = [...side(dl, parts?.[0], 'd'), ...side(al, parts?.[1], 'a')];
+      cells[0].classList.toggle('d', !!dl); cells[1].classList.toggle('d', !!dl);
+      cells[2].classList.toggle('a', !!al); cells[3].classList.toggle('a', !!al);
+      tb.append(h('tr', rowAttrs(f, 'x', ids), actCell(f, ids), cells));
     }
   }
   return tb;
@@ -1147,8 +1171,9 @@ function renderDiff(f) {
     const part = hk.lines.length > budget ? { ...hk, lines: hk.lines.slice(0, budget) } : hk;
     budget -= part.lines.length;
     box.append(h('div', { class: 'hunk' }, hk.header));
-    box.append(diffMode === 'split' ? renderSplit(part) : renderUnified(part));
+    box.append(diffMode === 'split' ? renderSplit(part, f) : renderUnified(part, f));
   }
+  if (f.rv) wireLineRevert(box, f);
   if (total > limit) {
     const more = (n) => () => { f.limit = n; box.replaceWith(renderDiff(f)); }; // 只重畫這個檔案,捲動位置不變
     const fmt = (n) => n.toLocaleString('en-US');
@@ -1162,7 +1187,7 @@ function renderDiff(f) {
 
 /** 顯示一批檔案的 diff;items: [{path, st, a, b}] */
 function showDiffs(items, note = null) {
-  currentDiffs = items.map(({ path, st, a, b, area }) => ({ path, st, area, d: core.diff(a, b, 3) }));
+  currentDiffs = items.map(({ path, st, a, b, area, rv }) => ({ path, st, area, rv: rv || null, d: core.diff(a, b, 3) }));
   currentNote = note;
   drawDiffs();
 }
@@ -1176,7 +1201,8 @@ function drawDiffs() {
   const f = currentDiffs[0];
   const areaTag = f?.area === 'staged' ? h('span', { class: 'area-tag staged', title: '上一個 commit → 暫存區' }, '已暫存') : f?.area === 'changes' ? h('span', { class: 'area-tag', title: '暫存區 → 工作目錄' }, '未暫存') : null;
   $('diff-file').replaceChildren(...(f ? [stBadge(f.st), h('span', { class: 'fpath', title: f.path }, f.path), areaTag,
-    !f.d.binary && h('span', { class: 'stat' }, h('span', { class: 'plus' }, `+${f.d.added}`), h('span', { class: 'minus' }, `−${f.d.removed}`))].filter(Boolean) : []));
+    !f.d.binary && h('span', { class: 'stat' }, h('span', { class: 'plus' }, `+${f.d.added}`), h('span', { class: 'minus' }, `−${f.d.removed}`)),
+    f.rv?.set.size > 0 && h('span', { class: 'rv-count', title: '劃掉的行已經改回舊的；點那一行前面的按鈕可以再恢復' }, `已還原 ${lineCount(f, [...f.rv.set])} 行`)].filter(Boolean) : []));
   // ↑ replaceChildren 不像 h() 會略過 null / false,會把它們畫成文字,所以要先濾掉
   $('hunk-pos').textContent = '';
   $('mode-split').classList.toggle('on', diffMode === 'split');
@@ -1208,6 +1234,156 @@ function jumpHunk(dir) {
   hunks.forEach((x, i) => x.classList.toggle('cur', i === hunkIdx));
   hunks[hunkIdx].scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   $('hunk-pos').textContent = `${hunkIdx + 1} / ${hunks.length}`;
+}
+
+// ------------------------------------------------------------ 逐行還原
+// 還原過的檔案記一個 session:diff 繼續顯示原本的新版,標出哪些行已經還原,點一下可以再恢復。
+// states:檔案內容(sha1)→ 那時還原了哪些行。頂端「復原」把檔案放回之前的內容時,也認得出是哪個狀態。
+const lineRv = new Map();
+const rvKey = (area, path) => `${area}:${path}`;
+const canRevertLines = (area) => !!S.undo && S.view?.kind === 'wip' && (area === 'changes' || area === 'staged');
+const headOid = () => S.status?.head?.oid ?? null;
+/** 幾「行」:和並排時一樣,改過的一行(同一列的刪除 + 新增)算一行 */
+function lineCount(f, ids) {
+  if (!f.rowOf) {
+    f.rowOf = new Map();
+    let k = 0;
+    for (const hk of f.d.hunks) for (const b of diffBlocks(hk.lines)) {
+      if (b.ctx) continue;
+      for (let i = 0; i < Math.max(b.dels.length, b.adds.length); i++, k++) {
+        if (b.dels[i]) f.rowOf.set(lineId(b.dels[i]), k);
+        if (b.adds[i]) f.rowOf.set(lineId(b.adds[i]), k);
+      }
+    }
+  }
+  return new Set(ids.map((id) => f.rowOf.get(id) ?? id)).size;
+}
+
+async function indexOid(path) {
+  return (await S.repo.readIndex()).entries.find((e) => e.path === path && e.stage === 0)?.oid ?? null;
+}
+
+/** 目前的內容是逐行還原做出來的:回傳 session(set = 已還原的行);不是就丟掉舊的 session */
+function rvSession(area, path, aOid, b) {
+  const k = rvKey(area, path);
+  const s = lineRv.get(k);
+  if (!s) return null;
+  const set = s.aOid === (aOid ?? null) && (area !== 'staged' || s.head === headOid()) && s.states.get(core.sha1(b));
+  if (!set) { lineRv.delete(k); return null; }
+  s.set = new Set(set);
+  return s;
+}
+
+/** 第一次還原前的樣子(還沒存進 lineRv) */
+async function rvFresh(area, path, st, aOid, a, b) {
+  let raw = b, crlf = false, exists = b.length > 0 || st !== 'D';
+  if (area === 'changes') {
+    exists = !!(await S.fs.stat(path));
+    raw = exists ? (await S.fs.read(path)) || new Uint8Array() : new Uint8Array();
+    // 工作檔是 CRLF、比對時轉成 LF:寫回時保留每一行原本的行尾,放回來的舊行也用 CRLF
+    crlf = raw.length !== b.length && raw.includes(13);
+  }
+  return { area, path, st, a, b, raw, crlf, exists, aOid: aOid ?? null, head: area === 'staged' ? headOid() : null, set: new Set(), states: new Map([[core.sha1(b), []]]) };
+}
+
+/** 把 ids 這幾行還原(revert = true)或恢復成新的 */
+async function revertLines(f, ids, revert) {
+  const s = f.rv;
+  const todo = ids.filter((id) => s.set.has(id) !== revert);
+  if (!todo.length) return;
+  const set = new Set(s.set);
+  for (const id of todo) if (revert) set.add(id); else set.delete(id);
+  const verb = revert ? '還原' : '恢復';
+  const n = lineCount(f, todo);
+  const label = `${verb} ${s.path} 的 ${n} 行`;
+  await actFiles([s.path], undoable(label, { paths: [s.path] }, async () => {
+    const back = !set.size; // 全部恢復:放回原本的位元組
+    const out = back ? s.raw : rebuild(s.a, s.raw, f.d.hunks, set, { crlf: s.crlf });
+    let now;
+    if (s.area === 'changes') {
+      if (back && !s.exists) { if (await S.fs.stat(s.path)) await S.fs.remove(s.path); now = new Uint8Array(); }
+      else { await S.fs.write(s.path, out); now = await worktreeBlob(s.path); }
+    } else {
+      // 暫存區原本沒有這個檔案(新檔案)而且全部還原:等於取消暫存
+      const gone = back ? !s.exists : !s.aOid && !out.length;
+      await S.repo.setIndexBlob(s.path, gone ? null : out);
+      now = gone ? new Uint8Array() : out;
+    }
+    s.states.set(core.sha1(now), [...set]);
+    lineRv.set(rvKey(s.area, s.path), s);
+    if (lineRv.size > 30) lineRv.delete(lineRv.keys().next().value);
+    return true;
+  }), `已${verb} ${n} 行`);
+}
+
+/** diff 上的點選、Shift 點選、拖曳選行,和底下「已選 N 行」的工具列 */
+function wireLineRevert(box, f) {
+  const rows = () => [...box.querySelectorAll('tr.lr')];
+  let anchor = null, drag = null;
+  const picked = () => rows().filter((tr) => tr.classList.contains('sel'));
+  const idsOf = (trs) => trs.flatMap((tr) => tr.dataset.ids.split(' '));
+  const bar = h('div', { class: 'lr-bar', hidden: true });
+  const paint = () => {
+    const sel = picked();
+    if (!sel.length) { bar.hidden = true; return; }
+    const ids = idsOf(sel);
+    const canRevert = ids.some((id) => !f.rv.set.has(id)), canRestore = ids.some((id) => f.rv.set.has(id));
+    bar.replaceChildren(h('span', {}, `已選 ${lineCount(f, ids)} 行`),
+      canRevert && h('button', { class: 'small-btn primary', type: 'button', onclick: () => revertLines(f, ids, true) }, icon('undo'), '還原成舊的'),
+      canRestore && h('button', { class: 'small-btn', type: 'button', onclick: () => revertLines(f, ids, false) }, icon('redo'), '恢復成新的'),
+      h('button', { class: 'small-btn ghost', type: 'button', onclick: () => { clear(); } }, '取消選取'));
+    bar.hidden = false;
+  };
+  const clear = () => { rows().forEach((tr) => tr.classList.remove('sel')); anchor = null; paint(); };
+  const range = (a, b) => {
+    const all = rows();
+    const [i, j] = [all.indexOf(a), all.indexOf(b)].sort((x, y) => x - y);
+    all.forEach((tr, k) => tr.classList.toggle('sel', k >= i && k <= j));
+    paint();
+  };
+  const actOn = (tr) => {
+    // 點的這一列在選取範圍裡:對整個選取範圍動作
+    const sel = tr.classList.contains('sel') && picked().length > 1 ? picked() : [tr];
+    const ids = idsOf(sel);
+    revertLines(f, ids, !ids.every((id) => f.rv.set.has(id)));
+  };
+  box.addEventListener('mousedown', (e) => {
+    const tr = e.target.closest('tr.lr');
+    if (!tr || e.button !== 0 || !e.target.closest('td.act, td.n, td.sign')) return;
+    e.preventDefault(); // 不要變成選取文字
+    if (e.shiftKey && anchor) { range(anchor, tr); return; }
+    drag = { start: tr, moved: false, onBtn: !!e.target.closest('.lr-btn') };
+    const up = () => {
+      document.removeEventListener('mouseup', up);
+      const d = drag; drag = null;
+      if (!d || d.moved) return;
+      if (d.onBtn) { actOn(d.start); return; }
+      // 點行號:選這一列(再點一次取消)
+      const was = d.start.classList.contains('sel') && picked().length === 1;
+      rows().forEach((x) => x.classList.remove('sel'));
+      if (!was) { d.start.classList.add('sel'); anchor = d.start; } else anchor = null;
+      paint();
+    };
+    document.addEventListener('mouseup', up);
+  });
+  box.addEventListener('mouseover', (e) => {
+    if (!drag) return;
+    const tr = e.target.closest('tr.lr');
+    if (!tr || (tr === drag.start && !drag.moved)) return;
+    drag.moved = true;
+    anchor = drag.start;
+    range(drag.start, tr);
+  });
+  // 鍵盤:Tab 到按鈕按 Enter / 空白鍵(滑鼠點擊已在 mousedown / mouseup 處理,detail = 0 才是鍵盤)
+  box.addEventListener('click', (e) => {
+    const btn = e.target.closest('.lr-btn');
+    if (!btn || e.detail !== 0) return;
+    const tr = btn.closest('tr.lr');
+    if (e.shiftKey && anchor) { range(anchor, tr); return; }
+    actOn(tr);
+  });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape' && picked().length) { e.stopPropagation(); clear(); } });
+  box.append(bar);
 }
 
 // ------------------------------------------------------------ 解衝突
@@ -1353,23 +1529,35 @@ async function showSelectedDiff() {
   const none = () => { S.diffKey = null; showDiffs([]); };
   if (!sel) return none();
   const { area, path } = sel;
-  let a, b, st, note = null;
+  let a, b, st, aOid = null, rv = null, note = null;
   const work = async () => (!path.endsWith('/') && (await S.fs.stat(path)) ? worktreeBlob(path) : new Uint8Array());
+  const sess = canRevertLines(area) ? lineRv.get(rvKey(area, path)) : null;
   if (area === 'staged') {
     // 已暫存:上一個 commit → 暫存區(= git diff --staged)
     const e = stagedEntries().find((x) => x.path === path);
-    if (!e) return none();
-    st = e.st;
-    a = await S.repo.blobBytes(e.oldOid);
-    b = await S.repo.blobBytes(e.newOid);
+    if (e) {
+      st = e.st; aOid = e.oldOid;
+      a = await S.repo.blobBytes(e.oldOid);
+      b = await S.repo.blobBytes(e.newOid);
+    } else if (sess) {
+      // 逐行還原到和上一個 commit 一樣:清單裡沒有了,diff 留著讓你可以再恢復
+      st = sess.st; aOid = sess.aOid; a = sess.a;
+      const io = await indexOid(path);
+      b = io ? await S.repo.blobBytes(io) : new Uint8Array();
+    } else return none();
   } else if (area === 'changes') {
     // 變更:暫存區 → 工作目錄(= git diff);新檔案左邊是空的
     const e = changeEntries().find((x) => x.path === path);
-    if (!e) return none();
-    if (e.st === 'C') return showConflict(path);
-    st = e.st;
-    a = await S.repo.blobBytes(e.oldOid);
-    b = e.st === 'D' ? new Uint8Array() : await work();
+    if (e?.st === 'C') return showConflict(path);
+    if (e) {
+      st = e.st; aOid = e.oldOid;
+      a = await S.repo.blobBytes(e.oldOid);
+      b = e.st === 'D' ? new Uint8Array() : await work();
+    } else if (sess) {
+      st = sess.st; aOid = await indexOid(path);
+      a = await S.repo.blobBytes(aOid);
+      b = await work();
+    } else return none();
   } else {
     const ch = (S.commitChanges || []).find((x) => x.path === path);
     if (!ch) return none();
@@ -1377,10 +1565,16 @@ async function showSelectedDiff() {
     a = await S.repo.blobBytes(ch.oldOid);
     b = await S.repo.blobBytes(ch.newOid);
   }
-  const key = `${S.view.kind}:${S.view.oid || ''}:${area}:${path}:${core.sha1(a)}:${core.sha1(b)}`;
+  const key = `${S.view.kind}:${S.view.oid || ''}:${area}:${path}:${core.sha1(a)}:${core.sha1(b)}:${!!S.undo}`;
   if (key === S.diffKey && $('diff').childElementCount) return;
   S.diffKey = key;
-  showDiffs([{ path, st, a, b, area }], note);
+  if (canRevertLines(area)) {
+    rv = rvSession(area, path, aOid, b);
+    if (rv) ({ a, b, st } = rv); // 顯示第一次還原前的新版,還原過的行另外標出來
+    else if (!stagedEntries().concat(changeEntries()).some((x) => x.area === area && x.path === path)) return none();
+    else rv = await rvFresh(area, path, st, aOid, a, b);
+  }
+  showDiffs([{ path, st, a, b, area, rv }], note);
 }
 
 async function worktreeBlob(path) {
@@ -2182,8 +2376,9 @@ async function undoTo(k) {
   if (last) {
     toast(last.reverted ? `「${last.label}」已經推到遠端，所以改成新增一個抵銷它的 commit(${last.reverted.slice(0, 7)})，原本的 commit 留在歷史裡。`
       : done.length > 1 ? `已回到「${last.label}」之前(復原了 ${done.length} 個動作)` : `已復原「${last.label}」`, 'ok');
+    const keep = S.view?.kind === 'wip' ? S.sel : null; // 還停在工作區:留在原本看的檔案上
     S.view = null;
-    S.sel = null;
+    S.sel = keep;
   }
   await refresh();
   S.opSeq = (S.opSeq || 0) + 1;
@@ -2275,8 +2470,9 @@ async function checkout(target) {
     const bad = r.restored?.conflicts.length;
     if (r.restored) parts.push(bad ? `放回上次留在這裡的修改時有 ${bad} 個檔案衝突，請在變更區處理(內容也存了一份在 Stash)` : `放回了上次留在這裡的 ${r.restored.count} 個修改`);
     toast(parts.join('。'), bad ? 'err' : 'ok', r.parked && !r.restored ? { label: '改成帶過去', run: () => bringParked(r.parked.branch, name) } : null);
+    const keep = S.view?.kind === 'wip' ? S.sel : null; // 還停在工作區:留在原本看的檔案上
     S.view = null;
-    S.sel = null;
+    S.sel = keep;
   }
   await refresh();
   S.opSeq = (S.opSeq || 0) + 1;

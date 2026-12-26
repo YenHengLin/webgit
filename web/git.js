@@ -824,6 +824,23 @@ export class Repo {
     await this.writeIndex([...map.values(), ...others]);
   }
 
+  /**
+   * 直接把暫存區裡某個檔案換成這些內容(逐行還原已暫存的修改用;工作檔不動)。
+   * data = null:從暫存區拿掉這個檔案。mode:暫存區原本沒有這個檔案時用的權限。
+   */
+  async setIndexBlob(path, data, mode = 0o100644) {
+    const idx = await this.readIndex();
+    const map = new Map(idx.entries.filter((e) => e.stage === 0).map((e) => [e.path, e]));
+    if (data === null) map.delete(path);
+    else {
+      const oid = await this.writeObject('blob', data);
+      const cur = map.get(path);
+      // size 歸零:stat 和工作檔一樣也要重新比對內容(工作檔沒變,但暫存區的內容變了)
+      map.set(path, { ...(cur || (await this.indexEntryFor(path, oid, mode))), oid, size: 0 });
+    }
+    await this.writeIndex([...map.values(), ...idx.entries.filter((e) => e.stage !== 0)]);
+  }
+
   /** git restore <path>:把工作檔還原成 index 版本(會丟掉修改!) */
   async discard(paths) {
     const idx = await this.readIndex();

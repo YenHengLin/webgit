@@ -138,7 +138,7 @@ def main():
         page.wait_for_selector("#diff table.split")
         diff_text = page.inner_text("#diff")
         check("工作區 diff 顯示新舊內容", "let a = 10;" in diff_text and "let a = 1;" in diff_text, diff_text[:200])
-        pair = page.evaluate("""() => [...document.querySelectorAll('#diff table.split tr.x')].map(tr => [...tr.children].map(td => td.textContent))""")
+        pair = page.evaluate("""() => [...document.querySelectorAll('#diff table.split tr.x')].map(tr => [...tr.children].filter(td => !td.classList.contains('act')).map(td => td.textContent))""")  # 不算最前面放逐行還原按鈕的那一格
         check("並排模式:同一列左舊右新", ["1", "let a = 1;", "1", "let a = 10;"] in pair, pair)
         marks = page.locator("#diff mark").all_inner_texts()
         check("行內只標出改動的字(1→10 標 0、+→* 標 * 和 +)", "0" in marks and "*" in marks and "+" in marks, marks)
@@ -153,7 +153,7 @@ def main():
         check("下一處變更:顯示位置 1 / 1", page.inner_text("#hunk-pos") == "1 / 1", page.inner_text("#hunk-pos"))
         page.click("#mode-unified")
         page.wait_for_selector("#diff table.unified tr.a")
-        order = page.evaluate("""() => [...document.querySelectorAll('#diff table.unified tr')].map(tr => tr.className).join('')""")
+        order = page.evaluate("""() => [...document.querySelectorAll('#diff table.unified tr')].map(tr => tr.className.split(' ')[0]).join('')""")  # 只看第一個 class(可以逐行還原的列另外有 lr)
         check("切成單欄:刪除行在上、新增行在下", order == "dacda", order)
         page.screenshot(path=str(SHOTS / "1b-changes-unified.png"))
         page.keyboard.press("ArrowUp")  # 焦點在按鈕上,不影響

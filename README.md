@@ -47,6 +47,7 @@ SSH mode needs `serve.py`.
 - **變更**:點檔案看 diff,不用先懂暫存:直接按「全部暫存並 Commit」;要挑檔案時按 ＋ 暫存(有暫存的檔案才會出現「已暫存」區)。把資料夾拖進視窗就能開啟
 - **從零開始**:選到還沒用 git 的資料夾,按「在這裡開始用 git」(= git init);沒有修改時變更區直接寫出下一步(例如「下一步是推送」)
 - **一顆下一步按鈕**:頂端的主要按鈕跟著狀態換字——有修改時「Commit N 個檔案」,commit 完「推送 N 個 commit」,推完變灰色的「已同步」;沒有遠端時「發布到遠端…」,貼上網址就加上遠端並推送
+- **逐行還原**:diff 裡每一行改動前面有按鈕,點一下還原成舊的、再點一下恢復成新的;在行號上拖曳或 Shift 點選可以一次還原好幾行。未暫存的修改直接改檔案,已暫存的只改暫存區;都能用「復原」退回
 - **Commit**(Ctrl+Enter),作者可在設定裡指定
 - **隨時復原**:commit、捨棄修改、刪新檔案、刪分支、刪 stash、合併、rebase、cherry-pick、revert 做完都能按「復原」或 Ctrl+Z 退回;▾ 打開操作紀錄,可以一次回到某個動作之前。做之前先把分支位置、暫存區、會被丟掉的檔案內容備份在 `.git/webgit`,重新整理頁面也還在。已經推到遠端的 commit 不直接拿掉,改成新增一個抵銷它的 commit(本機資料夾;SSH 遠端這一版還沒有)
 - **分支**:點一下只看那個分支,勾選多個一起看;右鍵跳出選單 → 切換、**合併**、**rebase**、開分支、刪除
@@ -106,6 +107,7 @@ tests/ run.mjs     Node 整合測試:用真 git 建 repo,逐項比對 WebGit 的
        status_partial.mjs  暫存後只重算幾個檔案的 status,要和完整掃描逐項相同(WASM 與 SSH 遠端共用)
        init_test.mjs       在這裡開始用 git:建出來的 .git 讓真正的 git 認得,WebGit 能接著 commit
        switch_test.mjs     有修改也能切分支:切回來一模一樣、改成帶過去、來回 10 次不丟修改
+       linerev_test.mjs    逐行還原:檔案剛好只差選的那幾行;CRLF、檔尾沒有換行;復原後一模一樣
        undo_test.mjs       復原:每種動作做完再復原,分支、暫存區、stash、檔案都和做之前一樣
        ui_ux_test.mjs      體驗改善:只重算暫存的檔案、全部暫存並 Commit、復原、鍵盤移動、最近開啟、大 diff、窄視窗
        ui_design_test.mjs  視覺品質:文字對比、字級、點擊目標大小(深色、淺色主題)
@@ -132,6 +134,8 @@ node tests/all.mjs local_sync ui_test            # 只跑指定的幾個
 | `remote_git.mjs` / `remote_sync.mjs` | SSH 遠端模式;fetch / pull / push |
 | `undo_test.mjs` | 復原:commit、捨棄、刪新檔案、刪分支、刪 stash、合併(含衝突)、rebase(含衝突)、cherry-pick、revert 各做一次再復原,用 git CLI 比對分支、暫存區、stash、檔案和做之前一模一樣;已推送的 commit 改成新增抵銷的 commit、別的程式改過時不復原 |
 | `init_test.mjs` | 在這裡開始用 git:git 認得(分支 main、檔案是未追蹤)、檔案沒被動到、WebGit 接著 commit、git fsck 通過、已經是 git 專案時不再 init |
+| `linerev_test.mjs` | 逐行還原:所有組合剩下的改動剛好是沒還原的行;未暫存的寫檔案、已暫存的只改暫存區(git diff / git diff --cached 驗證);CRLF 工作檔保留行尾、檔尾沒有換行;經過 UndoLog 復原後暫存區和檔案一模一樣 |
+| `ui_linerev_test.mjs` | 逐行還原畫面:點一下還原、再點恢復、拖曳行號、Shift 點選、鍵盤 Enter、全部還原後再恢復一行、頂端「復原」、已暫存的修改(單欄) |
 | `switch_test.mjs` | 有修改也能切分支:已暫存、暫存後又改、刪除、新檔案留在原本的分支,切回來暫存區和檔案一模一樣;改成帶過去;來回切換 10 次修改都不丟;分支動過時合併放回;切不過去時放回原處 |
 | `local_sync.mjs` | 本機資料夾模式的 fetch / pull / push(路徑含空白、中文、單引號) |
 | `ui_publish_test.mjs` | 下一步按鈕和發布到遠端:新專案(還沒有 commit)→「Commit 1 個檔案」→「發布到遠端…」貼網址 → 遠端收到、設好 upstream →「已同步」→ 再 commit →「推送 1 個 commit」;網址以 - 開頭會被擋 |

@@ -541,3 +541,27 @@ button.danger-btn:hover { filter: brightness(1.08); background: var(--del); }
 .sync-group .sync-btn.warn { color: var(--mod); }
 .sync-group .sync-more[hidden] { display: none; }
 .sync-group .sync-btn:only-child, .sync-group .sync-btn:has(+ .sync-more[hidden]) { border-radius: var(--r-sm); }
+
+/* 逐行還原:每一列最前面一格放按鈕(滑過那一列、鍵盤移到按鈕、選取或已還原時才顯示),行號可以點選、拖曳選好幾行 */
+.diff col.c-act { width: 28px; }
+.diff td.act { position: relative; padding: 0; }
+.diff tr.lr td.act, .diff tr.lr td.n, .diff tr.lr td.sign { cursor: pointer; }
+.diff .lr-btn { position: absolute; left: 2px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; min-height: 0; padding: 0; display: grid; place-items: center; border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; color: var(--muted); opacity: 0; z-index: 1; }
+.diff .lr-btn i, .diff .lr-btn svg { width: 14px; height: 14px; }
+.diff tr.lr:hover .lr-btn, .diff .lr-btn:focus-visible, .diff tr.sel .lr-btn, .diff tr.rv .lr-btn { opacity: 1; }
+.diff .lr-btn:hover { color: var(--fg); background: var(--surface); border-color: var(--line-strong); }
+@media (hover: none) { .diff .lr-btn { opacity: 1; } }
+.diff tr.sel td { box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+.diff tr.sel td.act { box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+/* 已還原的行:底色拿掉、文字變淡;新增的行劃掉(已經拿掉了),刪除的行不劃(已經放回來了) */
+.diff tr.lr.rv, .diff tr.lr.rv td.t, .diff tr.lr.rv td.n, .diff tr.lr.rv td.sign, .diff tr.lr.rv mark { background: transparent; box-shadow: none; }
+.diff tr.lr.rv td.t, .diff tr.lr.rv td.n, .diff tr.lr.rv td.sign { color: var(--muted); }
+.diff tr.rv.a td.t, .diff table.split tr.rv td.t.a { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 70%, transparent); }
+.diff tr.rv.sel td { box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+.diff-file-info .rv-count { font: 500 12px var(--sans); color: var(--muted); white-space: nowrap; }
+.diff .lr-bar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--line-strong); font: 13px var(--sans); }
+.diff .lr-bar > span { margin-right: auto; }
+.diff .lr-bar[hidden] { display: none; }
+.diff table:has(col.c-act) col.c-half { width: calc(50% - 60px); }
+.diff .diff-file:has(col.c-act) .split-head span:first-child { padding-left: 82px; }
+.diff .lr-bar button { min-height: 28px; }
